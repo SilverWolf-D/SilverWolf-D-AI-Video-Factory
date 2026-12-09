@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.sqlite3
+.venv/
+secrets/
+*.token
+.env
+output/frames/
+output/videos/*
+!output/videos/.gitkeep
+android/.gradle/
+android/**/build/

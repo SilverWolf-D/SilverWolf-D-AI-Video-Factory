@@ -1,0 +1,19 @@
+{
+  "daily_target": 3,
+  "publish_times": ["09:00", "14:00", "19:00"],
+  "timezone": "Europe/Berlin",
+  "niches": ["technology", "science", "history", "psychology", "business", "nature", "curious facts"],
+  "rss_feeds": [
+    "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+    "https://www.sciencedaily.com/rss/top/science.xml",
+    "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+    "https://www.theguardian.com/technology/rss",
+    "https://feeds.arstechnica.com/arstechnica/index"
+  ],
+  "ollama_url": "http://127.0.0.1:11434/api/generate",
+  "ollama_model": "qwen2.5:3b",
+  "auto_publish": false,
+  "youtube": {"enabled": false, "credentials_file": "secrets/youtube-client.json"},
+  "tiktok": {"enabled": false, "access_token_env": "TIKTOK_ACCESS_TOKEN", "privacy_level": "SELF_ONLY"},
+  "render": {"width": 1080, "height": 1920, "fps": 24, "duration_seconds": 35}
+}

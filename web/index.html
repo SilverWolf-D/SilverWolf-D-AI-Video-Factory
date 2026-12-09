@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Video Factory</title><style>
+body{font-family:system-ui;background:#0b1020;color:#eef3ff;margin:0;padding:24px}
+main{max-width:980px;margin:auto}h1{margin-bottom:4px}.muted{color:#9eaccb}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.card{background:#151e35;border:1px solid #293858;border-radius:14px;padding:16px}
+button{background:#70b7ff;color:#081226;border:0;border-radius:9px;padding:12px 16px;font-weight:700;margin:8px 8px 8px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#151e35;padding:14px;border-radius:12px}
+</style></head><body><main><h1>AI Video Factory</h1><div class="muted">Local-first creator dashboard</div>
+<section class="cards"><div class="card"><div class="muted">Service</div><h2 id="service">Loading…</h2></div>
+<div class="card"><div class="muted">Total jobs</div><h2 id="jobs">—</h2></div><div class="card"><div class="muted">Ready to publish</div><h2 id="ready">—</h2></div></section>
+<button onclick="post('/api/research')">Research trends</button><button onclick="post('/api/generate')">Generate video</button>
+<h2>Recent jobs</h2><pre id="list">Loading…</pre><h2>Trend candidates</h2><pre id="trends">Run research to populate trends.</pre>
+<script>
+async function refresh(){try{let s=await(await fetch('/api/status')).json();service.textContent=s.service;jobs.textContent=s.total_jobs;ready.textContent=s.ready_to_publish;
+let j=await(await fetch('/api/jobs')).json();document.getElementById('list').textContent=JSON.stringify(j.slice(0,12),null,2);
+let t=await(await fetch('/api/trends')).json();document.getElementById('trends').textContent=JSON.stringify(t.slice(0,15),null,2)}catch(e){service.textContent='Offline'}}
+async function post(p){await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});setTimeout(refresh,1200)}refresh();setInterval(refresh,10000);
+</script></main></body></html>

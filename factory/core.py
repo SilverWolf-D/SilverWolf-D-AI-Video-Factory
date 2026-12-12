@@ -280,7 +280,9 @@ class Factory:
         if row["status"] not in ("ready","scheduled","publish_failed"): raise ValueError("Job is not ready to publish")
         results = Publisher(self).publish_all(dict(row))
         success = any(v.get("ok") for v in results.values())
-        self.update_job(job_id,"published" if success else "publish_failed",results,
+        pending = any(v.get("ok") and v.get("status") not in (None,"PUBLISH_COMPLETE") for v in results.values())
+        final_status = "published_pending" if success and pending else ("published" if success else "publish_failed")
+        self.update_job(job_id,final_status,results,
                         "; ".join(v.get("error","") for v in results.values() if not v.get("ok")))
         return results
 
@@ -288,7 +290,7 @@ class Factory:
         from .publishers import Publisher
         publisher = Publisher(self)
         with self.db() as c:
-            rows = c.execute("SELECT id,published_json FROM jobs WHERE status='published'").fetchall()
+            rows = c.execute("SELECT id,published_json FROM jobs WHERE status IN ('published','published_pending')").fetchall()
         collected = []
         for row in rows:
             try:
@@ -302,5 +304,10 @@ class Factory:
                                     VALUES(?,?,?,?,?,?,?,?)""",(row["id"],platform,item["video_id"],metric.get("views",0),metric.get("likes",0),
                                     metric.get("comments",0),metric.get("shares",0),datetime.now(timezone.utc).isoformat()))
                             collected.append(metric)
+                            if platform == "tiktok" and metric.get("video_id"):
+                                ids[platform]["video_id"] = metric["video_id"]
+                                with self.db() as c:
+                                    c.execute("UPDATE jobs SET published_json=?,status='published' WHERE id=?",
+                                              (json.dumps(ids),row["id"]))
             except Exception as exc: LOG.warning("Analytics failed for job %s: %s",row["id"],exc)
         return collected

@@ -54,6 +54,8 @@ def analytics():
 
 def scheduled_cycle():
     try:
+        if factory.status().get("created_today",0) >= int(factory.config.get("daily_target",3)):
+            return
         factory.research()
         job=factory.create_video()
         enabled = any(p.get("enabled") for p in factory.config.get("platforms",{}).values())

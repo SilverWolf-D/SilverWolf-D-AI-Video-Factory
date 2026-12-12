@@ -222,7 +222,7 @@ class Factory:
             for line in lines[:8]:
                 d.text((90,y),line,font=self._font(55,True),fill=(248,250,255),stroke_width=1,stroke_fill=(25,35,55))
                 y += 86
-            d.text((90,h-280),"AI Video Factory • Original short-form content",font=self._font(25),fill=(155,177,210))
+            d.text((90,h-280),"A new idea to explore",font=self._font(25),fill=(155,177,210))
             im.save(self.frames / f"slide_{i:02d}.png")
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         duration = max(30,int(cfg.get("duration_seconds",45)))

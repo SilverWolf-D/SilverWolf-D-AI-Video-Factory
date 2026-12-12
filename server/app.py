@@ -54,8 +54,10 @@ def analytics():
 
 def scheduled_cycle():
     try:
+        factory.research()
         job=factory.create_video()
-        if job.get("status")=="ready" and factory.config.get("auto_publish"):
+        enabled = any(p.get("enabled") for p in factory.config.get("platforms",{}).values())
+        if job.get("status")=="ready" and factory.config.get("auto_publish") and enabled:
             factory.publish(job["id"])
     except Exception: logging.exception("Scheduled production cycle failed")
 

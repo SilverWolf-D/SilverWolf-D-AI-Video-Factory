@@ -244,8 +244,12 @@ class Factory:
     def create_video(self, topic: str | None = None) -> dict:
         if not topic:
             if not self.trends_cache: self.research()
-            if not self.trends_cache: topic = "A practical science fact worth exploring"
-            else: topic = self.trends_cache[0]["title"]
+            with self.db() as con:
+                used = {r[0] for r in con.execute("SELECT topic FROM jobs WHERE substr(created_at,1,10)=?",(datetime.now().date().isoformat(),)).fetchall()}
+            fresh = [t for t in self.trends_cache if t["title"] not in used]
+            if fresh: topic = fresh[0]["title"]
+            elif self.trends_cache: topic = self.trends_cache[0]["title"] + " — deeper context"
+            else: topic = "A practical science fact worth exploring"
         trend = next((t for t in self.trends_cache if t["title"]==topic),{})
         niche = trend.get("niche","curious facts")
         fmt = self._choose_format(topic)

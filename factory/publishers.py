@@ -134,5 +134,5 @@ class Publisher:
             items = r.json().get("data",{}).get("videos",[])
             if not items: return None
             v=items[0]
-            return {"views":v.get("view_count",0),"likes":v.get("like_count",0),"comments":v.get("comment_count",0),"shares":v.get("share_count",0)}
+            return {"video_id":video_id,"views":v.get("view_count",0),"likes":v.get("like_count",0),"comments":v.get("comment_count",0),"shares":v.get("share_count",0)}
         return None

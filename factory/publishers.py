@@ -62,8 +62,9 @@ class Publisher:
         info = creator.json().get("data",{})
         options = info.get("privacy_level_options",[])
         desired = self.cfg["platforms"]["tiktok"].get("privacy","PUBLIC_TO_EVERYONE")
-        privacy = desired if desired in options else (options[0] if options else None)
-        if not privacy: raise RuntimeError("TikTok returned no permitted privacy levels.")
+        if desired not in options:
+            raise RuntimeError("Configured TikTok privacy level is not allowed by this creator account. Choose one of: " + ", ".join(options))
+        privacy = desired
         path = Path(job["video_path"])
         size = path.stat().st_size
         chunk = min(10*1024*1024,size)
@@ -90,7 +91,24 @@ class Publisher:
                 },timeout=180)
                 response.raise_for_status()
                 start = end + 1
-        return {"ok":True,"video_id":publish_id,"url":"","note":"Upload submitted; check TikTok publish status."}
+        # TikTok processes uploads asynchronously; the publish ID is not the final post ID.
+        status_data = {}
+        for _ in range(6):
+            time.sleep(5)
+            check = requests.post(base+"/v2/post/publish/status/fetch/",headers=headers,
+                                  json={"publish_id":publish_id},timeout=30)
+            check.raise_for_status()
+            status_data = check.json().get("data",{})
+            state = status_data.get("status","")
+            if state == "FAILED":
+                raise RuntimeError("TikTok rejected the post: " + status_data.get("fail_reason","unknown reason"))
+            if state == "PUBLISH_COMPLETE":
+                post_ids = status_data.get("publicaly_available_post_id",[])
+                post_id = str(post_ids[0]) if post_ids else publish_id
+                url = ("https://www.tiktok.com/@"+info.get("creator_username","user")+"/video/"+post_id) if post_ids else ""
+                return {"ok":True,"video_id":post_id,"publish_id":publish_id,"url":url,"status":state}
+        return {"ok":True,"video_id":publish_id,"publish_id":publish_id,"url":"",
+                "status":status_data.get("status","PROCESSING_UPLOAD"),"note":"TikTok accepted the upload; processing/moderation is still pending."}
 
     def fetch_metrics(self, platform: str, video_id: str) -> dict | None:
         if platform == "youtube":
@@ -102,9 +120,16 @@ class Publisher:
         if platform == "tiktok":
             token = os.getenv("TIKTOK_ACCESS_TOKEN","").strip()
             if not token: return None
-            r = requests.post("https://open.tiktokapis.com/v2/video/query/",
-                headers={"Authorization":f"Bearer {token}","Content-Type":"application/json"},
-                json={"filters":{"video_ids":[video_id]},"fields":["id","view_count","like_count","comment_count","share_count"]},timeout=30)
+            headers = {"Authorization":f"Bearer {token}","Content-Type":"application/json"}
+            if video_id.startswith("v_pub"):
+                state = requests.post("https://open.tiktokapis.com/v2/post/publish/status/fetch/",
+                    headers=headers,json={"publish_id":video_id},timeout=30)
+                state.raise_for_status()
+                post_ids = state.json().get("data",{}).get("publicaly_available_post_id",[])
+                if not post_ids: return None
+                video_id = str(post_ids[0])
+            r = requests.post("https://open.tiktokapis.com/v2/video/query/?fields=id,view_count,like_count,comment_count,share_count",
+                headers=headers,json={"filters":{"video_ids":[video_id]}},timeout=30)
             r.raise_for_status()
             items = r.json().get("data",{}).get("videos",[])
             if not items: return None

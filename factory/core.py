@@ -1,0 +1,296 @@
+from __future__ import annotations
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, textwrap, logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+import feedparser, requests
+from PIL import Image, ImageDraw, ImageFont
+import imageio_ffmpeg
+
+LOG = logging.getLogger("aivideofactory")
+DEFAULT_CONFIG = {
+    "daily_target": 3,
+    "publish_times": ["09:00", "14:00", "19:00"],
+    "timezone": "Europe/Berlin",
+    "auto_publish": True,
+    "niches": ["technology", "science", "history", "psychology", "business", "nature", "space", "engineering", "curious facts"],
+    "rss_feeds": [
+        {"url":"https://www.sciencedaily.com/rss/top/science.xml","niche":"science"},
+        {"url":"https://www.nasa.gov/rss/dyn/breaking_news.rss","niche":"space"},
+        {"url":"https://feeds.arstechnica.com/arstechnica/index","niche":"technology"},
+        {"url":"https://www.theguardian.com/technology/rss","niche":"technology"},
+        {"url":"https://feeds.bbci.co.uk/news/science_and_environment/rss.xml","niche":"science"},
+        {"url":"https://www.history.com/.rss/full/this-day-in-history","niche":"history"}
+    ],
+    "ollama_url": "http://127.0.0.1:11434/api/generate",
+    "ollama_model": "qwen2.5:3b",
+    "piper_executable": "",
+    "piper_model": "",
+    "render": {"width":1080,"height":1920,"fps":30,"duration_seconds":45},
+    "platforms": {
+        "youtube":{"enabled":False,"privacy":"public","client_secrets":"youtube-client.json"},
+        "tiktok":{"enabled":False,"privacy":"PUBLIC_TO_EVERYONE"}
+    }
+}
+FORMATS = ["fact_cards", "myth_vs_fact", "numbered_list", "mini_story", "quiz", "explainer"]
+
+def app_data_dir() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        return base / "AI Video Factory"
+    return Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share")) / "ai-video-factory"
+
+def load_config(path: Path) -> dict:
+    if path.exists():
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            return deep_merge(DEFAULT_CONFIG, cfg)
+        except Exception as exc:
+            LOG.warning("Config unreadable; defaults loaded: %s", exc)
+    return json.loads(json.dumps(DEFAULT_CONFIG))
+
+def deep_merge(base: dict, override: dict) -> dict:
+    result = json.loads(json.dumps(base))
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+class Factory:
+    def __init__(self, data_dir: str | Path | None = None):
+        self.data = Path(data_dir) if data_dir else app_data_dir()
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.output = self.data / "videos"
+        self.output.mkdir(exist_ok=True)
+        self.frames = self.data / "frames"
+        self.frames.mkdir(exist_ok=True)
+        self.config_path = self.data / "config.json"
+        if not self.config_path.exists():
+            self.config_path.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        self.config = load_config(self.config_path)
+        self.db_path = self.data / "factory.sqlite3"
+        self.trends_cache: list[dict] = []
+        self._init_db()
+
+    def save_config(self, updates: dict) -> dict:
+        allowed = {"auto_publish", "publish_times", "daily_target", "platforms"}
+        clean = {k:v for k,v in updates.items() if k in allowed}
+        self.config = deep_merge(self.config, clean)
+        self.config_path.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        return self.public_config()
+
+    def public_config(self) -> dict:
+        return {k:self.config[k] for k in ("daily_target","publish_times","timezone","auto_publish","niches","platforms")}
+
+    def db(self):
+        con = sqlite3.connect(self.db_path, timeout=30)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def _init_db(self):
+        with self.db() as c:
+            c.execute("""CREATE TABLE IF NOT EXISTS jobs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, niche TEXT,
+                format TEXT, title TEXT, description TEXT, script TEXT, video_path TEXT,
+                status TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL,
+                published_json TEXT DEFAULT '{}', error TEXT DEFAULT '')""")
+            c.execute("""CREATE TABLE IF NOT EXISTS trends(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, link TEXT, summary TEXT,
+                source TEXT, niche TEXT, published TEXT, score REAL, seen_at TEXT)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS metrics(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, platform TEXT,
+                platform_video_id TEXT, views INTEGER DEFAULT 0, likes INTEGER DEFAULT 0,
+                comments INTEGER DEFAULT 0, shares INTEGER DEFAULT 0, collected_at TEXT)""")
+
+    def status(self) -> dict:
+        with self.db() as c:
+            total = c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+            ready = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('ready','scheduled')").fetchone()[0]
+            published = c.execute("SELECT COUNT(*) FROM jobs WHERE status='published'").fetchone()[0]
+            today = datetime.now().date().isoformat()
+            today_count = c.execute("SELECT COUNT(*) FROM jobs WHERE substr(created_at,1,10)=?",(today,)).fetchone()[0]
+        return {"service":"running","total_jobs":total,"ready_to_publish":ready,"published":published,
+                "created_today":today_count,"daily_target":self.config["daily_target"],
+                "auto_publish":self.config["auto_publish"],"data_directory":str(self.data)}
+
+    def jobs(self) -> list[dict]:
+        with self.db() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 100").fetchall()]
+
+    def metrics(self) -> list[dict]:
+        with self.db() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM metrics ORDER BY id DESC LIMIT 100").fetchall()]
+
+    def research(self) -> list[dict]:
+        found, seen = [], set()
+        for source in self.config["rss_feeds"]:
+            if isinstance(source, str):
+                source = {"url":source,"niche":"general"}
+            url, niche = source.get("url",""), source.get("niche","general")
+            if not url: continue
+            try:
+                feed = feedparser.parse(url)
+                for item in feed.entries[:30]:
+                    title = (getattr(item,"title","") or "").strip()
+                    link = getattr(item,"link","")
+                    summary = re.sub(r"<[^>]+>"," ",getattr(item,"summary","") or "")
+                    key = title.casefold()
+                    if not title or key in seen: continue
+                    seen.add(key)
+                    published = getattr(item,"published","")
+                    score = 1.0
+                    if published:
+                        try:
+                            from email.utils import parsedate_to_datetime
+                            age = (datetime.now(timezone.utc)-parsedate_to_datetime(published).astimezone(timezone.utc)).total_seconds()/3600
+                            score += max(0, 3.0 - age/24)
+                        except Exception: pass
+                    found.append({"title":title,"link":link,"summary":summary[:900],"source":url,
+                                  "niche":niche,"published":published,"score":round(score,2)})
+            except Exception as exc:
+                LOG.warning("RSS source failed %s: %s",url,exc)
+        found.sort(key=lambda x:x["score"],reverse=True)
+        self.trends_cache = found[:100]
+        with self.db() as c:
+            c.executemany("INSERT INTO trends(title,link,summary,source,niche,published,score,seen_at) VALUES(?,?,?,?,?,?,?,?)",
+                [(x["title"],x["link"],x["summary"],x["source"],x["niche"],x["published"],x["score"],datetime.now(timezone.utc).isoformat()) for x in found])
+        return self.trends_cache
+
+    def _script(self, topic: str, fmt: str) -> str:
+        prompt = ("Write a factual, engaging 35-45 second vertical video narration. "
+                  "Use a truthful hook, clear explanation, concise sentences and a closing question. "
+                  "No fabricated statistics, no unsupported claims, no copyrighted quotations. "
+                  f"Selected format: {fmt}. Topic: {topic}. Return narration only.")
+        try:
+            r = requests.post(self.config["ollama_url"],json={"model":self.config["ollama_model"],"prompt":prompt,"stream":False},timeout=75)
+            r.raise_for_status()
+            answer = r.json().get("response","").strip()
+            if len(answer) > 100: return answer[:1800]
+        except Exception as exc:
+            LOG.info("Local Ollama unavailable; using offline script templates: %s",exc)
+        hooks = {
+            "fact_cards": f"Here's a detail about {topic} that deserves a closer look.",
+            "myth_vs_fact": f"Let's separate the common assumption from what we can actually verify about {topic}.",
+            "numbered_list": f"Three things worth knowing about {topic}. First, start with the underlying idea.",
+            "mini_story": f"Every interesting discovery has a story. This one begins with {topic}.",
+            "quiz": f"Quick question: what makes {topic} so interesting? Think about it before the answer.",
+            "explainer": f"Let's break down {topic} in a simple way."
+        }
+        return (hooks.get(fmt,hooks["explainer"]) + " The important part is understanding the context, not just the headline. "
+                "Look for the original evidence, compare reliable sources, and be careful with claims that sound too certain. "
+                "That is how a small discovery becomes a useful insight. What would you like to investigate next?")
+
+    def _choose_format(self, topic: str) -> str:
+        digest = hashlib.sha256((topic + datetime.now().strftime("%Y-%m-%d")).encode()).digest()
+        return FORMATS[digest[0] % len(FORMATS)]
+
+    def _font(self, size: int, bold=False):
+        candidates = [
+            "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        ]
+        for p in candidates:
+            try: return ImageFont.truetype(p,size)
+            except Exception: pass
+        return ImageFont.load_default()
+
+    def _render(self, title: str, script: str, fmt: str, dest: Path):
+        cfg = self.config["render"]; w,h,fps = cfg["width"],cfg["height"],cfg["fps"]
+        sentences = re.split(r"(?<=[.!?])\s+",script)
+        chunks = [s.strip() for s in sentences if s.strip()]
+        slides = [title] + chunks[:4] + ["Follow for more evidence-led discoveries."]
+        slide_count = len(slides)
+        for i, text in enumerate(slides):
+            im = Image.new("RGB",(w,h),(8+(i*3)%20,15+(i*5)%25,34+(i*7)%35))
+            d = ImageDraw.Draw(im)
+            d.rounded_rectangle((45,150,w-45,h-150),radius=42,outline=(92,172,255),width=5)
+            d.text((90,220),f"{fmt.replace('_',' ').upper()}  •  {i+1}/{slide_count}",font=self._font(30,True),fill=(125,195,255))
+            lines = textwrap.wrap(text,width=25)
+            y = 560 if i == 0 else 480
+            for line in lines[:8]:
+                d.text((90,y),line,font=self._font(55,True),fill=(248,250,255),stroke_width=1,stroke_fill=(25,35,55))
+                y += 86
+            d.text((90,h-280),"AI Video Factory • Original short-form content",font=self._font(25),fill=(155,177,210))
+            im.save(self.frames / f"slide_{i:02d}.png")
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        duration = max(30,int(cfg.get("duration_seconds",45)))
+        cmd = [ffmpeg,"-y","-framerate",f"1/{max(1,duration//slide_count)}","-i",str(self.frames/"slide_%02d.png"),
+               "-vf",f"scale={w}:{h},fps={fps},format=yuv420p","-t",str(duration),"-c:v","libx264","-preset","veryfast","-crf","23","-movflags","+faststart",str(dest)]
+        subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=240)
+        # Optional offline Piper voice-over; absence never blocks production.
+        exe, model = self.config.get("piper_executable",""), self.config.get("piper_model","")
+        if exe and model and Path(exe).exists() and Path(model).exists():
+            wav = dest.with_suffix(".wav")
+            try:
+                subprocess.run([exe,"--model",model,"--output_file",str(wav)],input=script,text=True,check=True,timeout=120,capture_output=True)
+                voiced = dest.with_name(dest.stem+"-voice.mp4")
+                subprocess.run([ffmpeg,"-y","-i",str(dest),"-i",str(wav),"-c:v","copy","-c:a","aac","-shortest","-movflags","+faststart",str(voiced)],
+                               check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=180)
+                voiced.replace(dest); wav.unlink(missing_ok=True)
+            except Exception as exc: LOG.warning("Piper voice-over skipped: %s",exc)
+
+    def create_video(self, topic: str | None = None) -> dict:
+        if not topic:
+            if not self.trends_cache: self.research()
+            if not self.trends_cache: topic = "A practical science fact worth exploring"
+            else: topic = self.trends_cache[0]["title"]
+        trend = next((t for t in self.trends_cache if t["title"]==topic),{})
+        niche = trend.get("niche","curious facts")
+        fmt = self._choose_format(topic)
+        script = self._script(topic,fmt)
+        title = topic[:95]
+        desc = f"{title}\n\nAn original short-form explainer. Research topic: {topic}\n#shorts #learn"
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        dest = self.output / f"short-{stamp}.mp4"
+        try:
+            self._render(title,script,fmt,dest)
+            status,error = "ready",""
+        except Exception as exc:
+            LOG.exception("Render failed")
+            status,error = "failed",str(exc)
+        with self.db() as c:
+            cur = c.execute("""INSERT INTO jobs(topic,niche,format,title,description,script,video_path,status,created_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",(topic,niche,fmt,title,desc,script,str(dest) if status=="ready" else "",status,
+                datetime.now(timezone.utc).isoformat(),error))
+            job_id = cur.lastrowid
+        return {"id":job_id,"topic":topic,"format":fmt,"status":status,"video_path":str(dest) if status=="ready" else "","error":error}
+
+    def update_job(self, job_id: int, status: str, published: dict | None = None, error: str = ""):
+        with self.db() as c:
+            c.execute("UPDATE jobs SET status=?,published_json=?,error=? WHERE id=?",
+                (status,json.dumps(published or {}),error,job_id))
+
+    def publish(self, job_id: int) -> dict:
+        from .publishers import Publisher
+        with self.db() as c:
+            row = c.execute("SELECT * FROM jobs WHERE id=?",(job_id,)).fetchone()
+        if not row: raise ValueError("Job not found")
+        if row["status"] not in ("ready","scheduled","publish_failed"): raise ValueError("Job is not ready to publish")
+        results = Publisher(self).publish_all(dict(row))
+        success = any(v.get("ok") for v in results.values())
+        self.update_job(job_id,"published" if success else "publish_failed",results,
+                        "; ".join(v.get("error","") for v in results.values() if not v.get("ok")))
+        return results
+
+    def collect_analytics(self):
+        from .publishers import Publisher
+        publisher = Publisher(self)
+        with self.db() as c:
+            rows = c.execute("SELECT id,published_json FROM jobs WHERE status='published'").fetchall()
+        collected = []
+        for row in rows:
+            try:
+                ids = json.loads(row["published_json"] or "{}")
+                for platform, item in ids.items():
+                    if item.get("ok") and item.get("video_id"):
+                        metric = publisher.fetch_metrics(platform,item["video_id"])
+                        if metric:
+                            with self.db() as c:
+                                c.execute("""INSERT INTO metrics(job_id,platform,platform_video_id,views,likes,comments,shares,collected_at)
+                                    VALUES(?,?,?,?,?,?,?,?)""",(row["id"],platform,item["video_id"],metric.get("views",0),metric.get("likes",0),
+                                    metric.get("comments",0),metric.get("shares",0),datetime.now(timezone.utc).isoformat()))
+                            collected.append(metric)
+            except Exception as exc: LOG.warning("Analytics failed for job %s: %s",row["id"],exc)
+        return collected

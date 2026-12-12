@@ -1,0 +1,39 @@
+{
+  "daily_target": 3,
+  "publish_times": [
+    "09:00",
+    "14:00",
+    "19:00"
+  ],
+  "timezone": "Europe/Berlin",
+  "auto_publish": true,
+  "niches": [
+    "technology",
+    "science",
+    "history",
+    "psychology",
+    "business",
+    "nature",
+    "space",
+    "engineering",
+    "curious facts"
+  ],
+  "ollama_model": "qwen2.5:3b",
+  "platforms": {
+    "youtube": {
+      "enabled": false,
+      "privacy": "public",
+      "client_secrets": "youtube-client.json"
+    },
+    "tiktok": {
+      "enabled": false,
+      "privacy": "PUBLIC_TO_EVERYONE"
+    }
+  },
+  "render": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "duration_seconds": 45
+  }
+}

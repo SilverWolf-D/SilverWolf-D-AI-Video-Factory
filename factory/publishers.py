@@ -1,0 +1,113 @@
+from __future__ import annotations
+import json, os, time
+from pathlib import Path
+import requests
+
+class Publisher:
+    def __init__(self, factory):
+        self.f = factory
+        self.cfg = factory.config
+
+    def publish_all(self, job: dict) -> dict:
+        result = {}
+        platforms = self.cfg.get("platforms",{})
+        if platforms.get("youtube",{}).get("enabled"):
+            try: result["youtube"] = self.youtube_upload(job)
+            except Exception as exc: result["youtube"] = {"ok":False,"error":str(exc)}
+        if platforms.get("tiktok",{}).get("enabled"):
+            try: result["tiktok"] = self.tiktok_upload(job)
+            except Exception as exc: result["tiktok"] = {"ok":False,"error":str(exc)}
+        if not result: result["setup"] = {"ok":False,"error":"Enable and authorize at least one platform in Settings."}
+        return result
+
+    def youtube_service(self):
+        from google.oauth2.credentials import Credentials
+        from google_auth_oauthlib.flow import InstalledAppFlow
+        from google.auth.transport.requests import Request
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaFileUpload
+        platform = self.cfg["platforms"]["youtube"]
+        client = Path(platform.get("client_secrets","youtube-client.json"))
+        if not client.is_absolute(): client = self.f.data / client
+        token = self.f.data / "youtube-token.json"
+        scopes = ["https://www.googleapis.com/auth/youtube.upload","https://www.googleapis.com/auth/youtube.readonly"]
+        creds = None
+        if token.exists():
+            creds = Credentials.from_authorized_user_file(str(token),scopes)
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        if not creds or not creds.valid:
+            if not client.exists(): raise RuntimeError(f"Add Google OAuth Desktop credentials at {client}")
+            flow = InstalledAppFlow.from_client_secrets_file(str(client),scopes)
+            creds = flow.run_local_server(port=0,open_browser=True)
+            token.write_text(creds.to_json(),encoding="utf-8")
+        return build("youtube","v3",credentials=creds), MediaFileUpload
+
+    def youtube_upload(self, job: dict) -> dict:
+        service, media_cls = self.youtube_service()
+        platform = self.cfg["platforms"]["youtube"]
+        body = {"snippet":{"title":job["title"][:100],"description":job["description"][:5000],"categoryId":"27"},
+                "status":{"privacyStatus":platform.get("privacy","public"),"selfDeclaredMadeForKids":False}}
+        media = media_cls(job["video_path"],mimetype="video/mp4",chunksize=8*1024*1024,resumable=True)
+        response = service.videos().insert(part="snippet,status",body=body,media_body=media).execute()
+        return {"ok":True,"video_id":response["id"],"url":"https://youtube.com/shorts/"+response["id"]}
+
+    def tiktok_upload(self, job: dict) -> dict:
+        token = os.getenv("TIKTOK_ACCESS_TOKEN","").strip()
+        if not token: raise RuntimeError("Set TIKTOK_ACCESS_TOKEN in the environment after approving video.publish.")
+        headers = {"Authorization":f"Bearer {token}","Content-Type":"application/json; charset=UTF-8"}
+        base = "https://open.tiktokapis.com"
+        creator = requests.post(base+"/v2/post/publish/creator_info/query/",headers=headers,json={},timeout=30)
+        creator.raise_for_status()
+        info = creator.json().get("data",{})
+        options = info.get("privacy_level_options",[])
+        desired = self.cfg["platforms"]["tiktok"].get("privacy","PUBLIC_TO_EVERYONE")
+        privacy = desired if desired in options else (options[0] if options else None)
+        if not privacy: raise RuntimeError("TikTok returned no permitted privacy levels.")
+        path = Path(job["video_path"])
+        size = path.stat().st_size
+        chunk = min(10*1024*1024,size)
+        init = requests.post(base+"/v2/post/publish/video/init/",headers=headers,json={
+            "post_info":{"title":job["title"][:200],"privacy_level":privacy,"disable_duet":False,
+                         "disable_stitch":False,"disable_comment":False,"is_aigc":True},
+            "source_info":{"source":"FILE_UPLOAD","video_size":size,"chunk_size":chunk,
+                           "total_chunk_count":(size+chunk-1)//chunk}
+        },timeout=30)
+        init.raise_for_status()
+        payload = init.json().get("data",{})
+        upload_url = payload.get("upload_url")
+        publish_id = payload.get("publish_id")
+        if not upload_url or not publish_id: raise RuntimeError("TikTok did not return an upload URL and publish ID.")
+        with path.open("rb") as stream:
+            start = 0
+            while True:
+                block = stream.read(chunk)
+                if not block: break
+                end = start + len(block) - 1
+                response = requests.put(upload_url,data=block,headers={
+                    "Content-Type":"video/mp4","Content-Length":str(len(block)),
+                    "Content-Range":f"bytes {start}-{end}/{size}"
+                },timeout=180)
+                response.raise_for_status()
+                start = end + 1
+        return {"ok":True,"video_id":publish_id,"url":"","note":"Upload submitted; check TikTok publish status."}
+
+    def fetch_metrics(self, platform: str, video_id: str) -> dict | None:
+        if platform == "youtube":
+            service,_ = self.youtube_service()
+            data = service.videos().list(part="statistics",id=video_id).execute().get("items",[])
+            if not data: return None
+            s = data[0].get("statistics",{})
+            return {"views":int(s.get("viewCount",0)),"likes":int(s.get("likeCount",0)),"comments":int(s.get("commentCount",0)),"shares":0}
+        if platform == "tiktok":
+            token = os.getenv("TIKTOK_ACCESS_TOKEN","").strip()
+            if not token: return None
+            r = requests.post("https://open.tiktokapis.com/v2/video/query/",
+                headers={"Authorization":f"Bearer {token}","Content-Type":"application/json"},
+                json={"filters":{"video_ids":[video_id]},"fields":["id","view_count","like_count","comment_count","share_count"]},timeout=30)
+            r.raise_for_status()
+            items = r.json().get("data",{}).get("videos",[])
+            if not items: return None
+            v=items[0]
+            return {"views":v.get("view_count",0),"likes":v.get("like_count",0),"comments":v.get("comment_count",0),"shares":v.get("share_count",0)}
+        return None

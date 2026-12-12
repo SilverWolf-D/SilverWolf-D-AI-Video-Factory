@@ -183,6 +183,16 @@ class Factory:
                 "That is how a small discovery becomes a useful insight. What would you like to investigate next?")
 
     def _choose_format(self, topic: str) -> str:
+        prompt = ("Choose the best short-video format for this topic. Return exactly one label from: "
+                  + ", ".join(FORMATS) + ". Topic: " + topic)
+        try:
+            r = requests.post(self.config["ollama_url"],json={"model":self.config["ollama_model"],"prompt":prompt,"stream":False},timeout=35)
+            r.raise_for_status()
+            choice = r.json().get("response","").strip().lower().replace(" ","_")
+            for item in FORMATS:
+                if item in choice: return item
+        except Exception as exc:
+            LOG.debug("AI format selection unavailable; deterministic fallback: %s",exc)
         digest = hashlib.sha256((topic + datetime.now().strftime("%Y-%m-%d")).encode()).digest()
         return FORMATS[digest[0] % len(FORMATS)]
 

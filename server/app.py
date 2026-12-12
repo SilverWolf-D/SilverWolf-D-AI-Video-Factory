@@ -5,7 +5,8 @@ from threading import Thread
 import logging, os
 from factory.core import Factory
 
-ROOT = Path(__file__).resolve().parents[1]
+import sys
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 factory = Factory()
 app = Flask(__name__)
 scheduler = None

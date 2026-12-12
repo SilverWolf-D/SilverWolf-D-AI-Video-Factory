@@ -1,51 +1,73 @@
 # AI Video Factory
 
-A separate free-first project for automated short-form video research, production, scheduling, and analytics, with Windows and Android companion interfaces.
+A local-first Windows application for researching multiple niches, producing vertical short videos, scheduling three daily production slots, publishing through official APIs, and collecting performance metrics. The Android project is a companion dashboard; a spare Android phone can run the lightweight API while the Victus/PC handles rendering.
 
-## Project layout
-- `server/`: Python API, RSS research, optional local Ollama script generation, FFmpeg/Pillow vertical video rendering, SQLite job history.
-- `android/`: Android companion APK source. Connects to the home server over local Wi-Fi.
-- `termux/`: scripts to run the lightweight API server on a spare Android phone.
-- `.github/workflows/android-apk.yml`: builds a debug APK and uploads it as a GitHub Actions artifact.
+## Features
 
-## Current MVP status
-Implemented:
-- RSS topic discovery baseline (not a proprietary social trend feed).
-- Optional local Ollama script generation with a fallback script.
-- Original typography-card video renderer using FFmpeg + Pillow.
-- SQLite job history and dashboard API.
-- Browser dashboard and Android WebView companion.
-- GitHub Actions APK build workflow.
+- **Research:** aggregates configurable RSS feeds across science, technology, history, psychology, business, nature, space and engineering; deduplicates stories and scores freshness.
+- **AI:** optional local Ollama model writes scripts and chooses among fact cards, myth-vs-fact, numbered list, mini-story, quiz and explainer formats. If Ollama is unavailable, an offline script and format fallback is used.
+- **Video:** renders original 9:16 1080x1920 MP4 videos with Pillow and the FFmpeg binary supplied by imageio-ffmpeg. Optional local Piper adds narration. Without Piper, videos are text-led and silent.
+- **Scheduling:** three default local-time production slots: 09:00, 14:00 and 19:00. Change them in the dashboard.
+- **Publishing:** YouTube Data API OAuth upload and TikTok Content Posting API Direct Post adapter.
+- **Analytics:** stores available views, likes, comments and shares in a local SQLite database.
+- **Windows:** Tkinter desktop launcher and GitHub Actions Windows build.
+- **Android:** companion WebView dashboard; it is not a full on-device video editor.
 
-Not yet implemented / deliberately disabled:
-- Public YouTube publishing adapter and OAuth onboarding.
-- TikTok direct-publishing adapter and OAuth onboarding.
-- Real platform analytics ingestion.
-- Windows installer/EXE packaging.
-- Fully autonomous scheduler worker (job queue is the first milestone).
+**Honest limitations:** the trend source is RSS, not private TikTok trend scraping. The renderer makes text-led motion-card videos, not synthetic cinematic footage. Ollama and Piper are optional local tools; no paid AI subscription is required. Platform developer credentials and approvals are still required for publishing.
 
-Publishing is fail-closed in this MVP. No account is posted to until official platform OAuth, permissions, review, and account settings are configured. Do not try to bypass platform requirements.
+## Windows app
 
-## Windows setup
-1. Install Python 3.10+ and FFmpeg; ensure `ffmpeg` is on PATH.
-2. Optionally install Ollama and pull a small model: `ollama pull qwen2.5:3b`.
-3. In `server/`, create a virtual environment and install requirements:
-   `python -m venv .venv`, activate it, then `pip install -r requirements.txt`.
-4. Start the server from `server/`: `python app.py`.
-5. Open `http://127.0.0.1:8765`.
+Download the **AI-Video-Factory-Windows** artifact from the latest successful [GitHub Actions run](https://github.com/SilverWolf-D/SilverWolf-D-AI-Video-Factory/actions), extract it, and run `AI-Video-Factory.exe`. The app stores settings, database, OAuth tokens and videos under `%LOCALAPPDATA%\AI Video Factory`.
 
-## Spare Android phone server
-1. Install Termux and Termux:Boot from F-Droid.
-2. Copy `server/`, `config.json`, and the Termux scripts into `~/ai-video-factory/`.
-3. Install requirements in `server/`: `pip install -r requirements.txt`.
-4. Start with `bash termux/start-server.sh` (adjust paths to your chosen project location).
-5. Set Termux battery usage to Unrestricted; keep the phone ventilated. Android/OEM battery policies may still stop background services.
-6. Find the phone's LAN IP and enter it in the Android companion app. Do not expose port 8765 directly to the public internet; add authentication and TLS before remote access.
+Build from source:
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python desktop.py
+```
 
-The phone is intended for lightweight research, API and queue work. Use the Victus or another machine for heavier rendering. Exact capability depends on phone model, RAM, Android version, storage and thermal condition.
+## Local AI and voice
 
-## Build APK
-Open GitHub Actions, choose **Build Android APK**, and run the workflow. Download the `ai-video-factory-debug-apk` artifact from the completed workflow run. This is a debug APK, not a Play Store release.
+- Install [Ollama](https://ollama.com/) and run `ollama pull qwen2.5:3b`. This small model is a reasonable starting point on a 12 GB RAM computer.
+- For offline narration, install [Piper](https://github.com/rhasspy/piper), download a voice model, and set `piper_executable` and `piper_model` in `%LOCALAPPDATA%\AI Video Factory\config.json`.
+- No cloud AI subscription or paid stock-footage library is needed.
 
-## Free-first policy
-No mandatory paid AI service or per-video subscription. Internet, power, storage, platform developer approval, and optional hardware are still needed. Local AI uses your own hardware. This project does not promise viral results.
+## YouTube Shorts publishing
+
+1. Create a Google Cloud project, enable YouTube Data API v3 and create an OAuth **Desktop app** client.
+2. Save its JSON file as `youtube-client.json` in `%LOCALAPPDATA%\AI Video Factory`.
+3. Enable YouTube in the dashboard. The first upload opens Google's OAuth consent flow; the token is stored locally.
+4. Test one upload and check its privacy before enabling unattended publishing.
+
+Uploads use YouTube Data API `videos.insert`. Google developer credentials and API quota are outside this repository.
+
+## TikTok publishing
+
+1. Register an app in TikTok for Developers, add Content Posting API and request approval for `video.publish`.
+2. Complete TikTok's app audit to enable public visibility. Unaudited clients are restricted to private posts.
+3. Obtain an authorized user access token with `video.publish` and set `TIKTOK_ACCESS_TOKEN` in the Windows user environment.
+4. Enable TikTok in the dashboard and select a privacy level allowed by the creator account.
+
+The adapter queries creator privacy options before upload. Never commit tokens or OAuth files. Restart the app after changing environment variables. TikTok approval is controlled by TikTok, not by this project.
+
+## Unattended mode
+
+1. Connect and authorize at least one platform.
+2. Test a manual publish and verify the resulting post.
+3. Enable **Automatically publish generated videos** and the platform toggles.
+4. Keep the Windows PC/server awake at the three configured schedule times.
+
+If no platform is enabled and authorized, generated videos remain local; the app does not claim that a post succeeded.
+
+## Analytics and privacy
+
+The scheduler refreshes analytics twice per day. YouTube uses Data API statistics. TikTok metrics require the appropriate user scope and a valid token. All job history and analytics are stored in local SQLite. Keep `youtube-client.json`, OAuth token files and `.env` out of Git.
+
+## Spare Android phone
+
+The Android app is a WebView remote dashboard. A spare phone can run the Python API using Termux with `FACTORY_HOST=0.0.0.0`; use the phone's LAN address in the companion app. Disable battery optimization for Termux and keep the phone powered and ventilated. Android/OEM policies may still stop background work. Do not expose port 8765 to the public internet: the lightweight LAN server does not yet include internet-facing authentication.
+
+## CI artifacts
+
+Every push to `main` runs Python tests, packages the Windows app on a Windows runner, and builds the Android debug APK. Download artifacts from the completed workflow run. The APK is for direct testing, not Play Store distribution. The EXE is unsigned, so Windows SmartScreen may show an unknown-publisher warning.

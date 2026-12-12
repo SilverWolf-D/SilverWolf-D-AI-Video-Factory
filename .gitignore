@@ -10,3 +10,12 @@ output/videos/*
 !output/videos/.gitkeep
 android/.gradle/
 android/**/build/
+
+.env
+*.token
+*-token.json
+youtube-client.json
+client_secret*.json
+factory.sqlite3
+videos/
+frames/

@@ -29,7 +29,7 @@ class ServerSecurityTests(unittest.TestCase):
             "FACTORY_HOST": "0.0.0.0",
             "FACTORY_API_TOKEN": "a" * 48,
         }, clear=False):
-            response = self.client.get("/api/health", environ_base={"REMOTE_ADDR": "192.168.1.50"})
+            response = self.client.get("/api/status", environ_base={"REMOTE_ADDR": "192.168.1.50"})
             self.assertEqual(response.status_code, 401)
 
     def test_remote_api_accepts_correct_token(self):
@@ -38,7 +38,7 @@ class ServerSecurityTests(unittest.TestCase):
             "FACTORY_HOST": "0.0.0.0",
             "FACTORY_API_TOKEN": token,
         }, clear=False):
-            response = self.client.get("/api/health", headers={"X-Factory-Token": token}, environ_base={"REMOTE_ADDR": "192.168.1.50"})
+            response = self.client.get("/api/status", headers={"X-Factory-Token": token}, environ_base={"REMOTE_ADDR": "192.168.1.50"})
             self.assertEqual(response.status_code, 200)
 
     def test_remote_bind_refuses_missing_or_short_token(self):

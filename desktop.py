@@ -1,4 +1,4 @@
-import threading, webbrowser, tkinter as tk
+import os, threading, webbrowser, tkinter as tk
 from tkinter import messagebox
 from pathlib import Path
 from factory.core import Factory
@@ -19,7 +19,7 @@ def main():
         try:
             from server.app import app, start_background_services
             start_background_services(factory)
-            threading.Thread(target=lambda:app.run(host="127.0.0.1",port=8765,debug=False,use_reloader=False),daemon=True).start()
+            host=os.getenv("FACTORY_HOST","127.0.0.1"); port=int(os.getenv("FACTORY_PORT","8765"))\n            threading.Thread(target=lambda:app.run(host=host,port=port,debug=False,use_reloader=False),daemon=True).start()
             status.config(text="Engine running at http://127.0.0.1:8765")
             root.after(900,lambda:webbrowser.open("http://127.0.0.1:8765"))
         except Exception as exc: messagebox.showerror("Startup failed",str(exc))

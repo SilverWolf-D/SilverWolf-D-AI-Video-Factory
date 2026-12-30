@@ -2,82 +2,195 @@ from flask import Flask, jsonify, request, send_from_directory
 from pathlib import Path
 from datetime import datetime, timezone
 from threading import Thread
-import logging, os
+import hmac
+import ipaddress
+import logging
+import os
+import re
+import sys
 from factory.core import Factory
 
-import sys
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 factory = Factory()
 app = Flask(__name__)
 scheduler = None
 logging.basicConfig(level=logging.INFO)
 
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_server_security() -> None:
+    host = os.getenv("FACTORY_HOST", "127.0.0.1").strip()
+    if not _is_loopback_host(host):
+        token = os.getenv("FACTORY_API_TOKEN", "").strip()
+        if len(token) < 32:
+            raise RuntimeError(
+                "Refusing to expose the API on a network interface without a "
+                "FACTORY_API_TOKEN of at least 32 characters. Set a random token first."
+            )
+
+
+@app.before_request
+def protect_remote_api():
+    host = os.getenv("FACTORY_HOST", "127.0.0.1").strip()
+    if _is_loopback_host(host):
+        return None
+    expected = os.getenv("FACTORY_API_TOKEN", "").strip()
+    supplied = request.headers.get("X-Factory-Token", "")
+    if not supplied:
+        authorization = request.headers.get("Authorization", "")
+        if authorization.lower().startswith("bearer "):
+            supplied = authorization[7:].strip()
+    if len(expected) < 32 or not hmac.compare_digest(supplied, expected):
+        return jsonify({"error": "Unauthorized. Configure the factory API token in the companion app."}), 401
+    return None
+
+
 @app.get("/")
-def index(): return send_from_directory(ROOT / "web","index.html")
+def index():
+    return send_from_directory(ROOT / "web", "index.html")
+
+
 @app.get("/api/health")
-def health(): return jsonify({"ok":True,"service":"AI Video Factory","time":datetime.now(timezone.utc).isoformat()})
+def health():
+    return jsonify({"ok": True, "service": "AI Video Factory",
+                    "time": datetime.now(timezone.utc).isoformat()})
+
+
 @app.get("/api/status")
-def status(): return jsonify(factory.status())
+def status():
+    return jsonify(factory.status())
+
+
 @app.get("/api/jobs")
-def jobs(): return jsonify(factory.jobs())
+def jobs():
+    return jsonify(factory.jobs())
+
+
 @app.get("/api/trends")
-def trends(): return jsonify(factory.trends_cache)
+def trends():
+    return jsonify(factory.trends_cache)
+
+
 @app.get("/api/metrics")
-def metrics(): return jsonify(factory.metrics())
+def metrics():
+    return jsonify(factory.metrics())
+
+
 @app.get("/api/config")
-def config(): return jsonify(factory.public_config())
+def config():
+    return jsonify(factory.public_config())
+
+
 @app.post("/api/config")
 def save_config():
-    data=request.get_json(silent=True) or {}
-    return jsonify(factory.save_config(data))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected a JSON settings object."}), 400
+    try:
+        result = factory.save_config(data)
+        if "publish_times" in data or "timezone" in data:
+            start_background_services()
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @app.post("/api/research")
 def research():
-    Thread(target=factory.research,daemon=True).start()
-    return jsonify({"accepted":True,"message":"Research started"}),202
+    Thread(target=factory.research, daemon=True).start()
+    return jsonify({"accepted": True, "message": "Research started"}), 202
+
+
 @app.post("/api/generate")
 def generate():
-    data=request.get_json(silent=True) or {}
-    topic=(data.get("topic") or "").strip() or None
-    Thread(target=factory.create_video,args=(topic,),daemon=True).start()
-    return jsonify({"accepted":True,"message":"Video generation started"}),202
+    data = request.get_json(silent=True) or {}
+    topic = data.get("topic")
+    if topic is not None and not isinstance(topic, str):
+        return jsonify({"error": "topic must be a string."}), 400
+    topic = topic.strip() if topic else None
+    if topic and len(topic) > 250:
+        return jsonify({"error": "topic must be 250 characters or fewer."}), 400
+    Thread(target=factory.create_video, args=(topic,), daemon=True).start()
+    return jsonify({"accepted": True, "message": "Video generation started"}), 202
+
+
 @app.post("/api/publish/<int:job_id>")
 def publish(job_id):
     def run():
-        try: factory.publish(job_id)
-        except Exception as exc: logging.exception("Publish failed"); factory.update_job(job_id,"publish_failed",{},str(exc))
-    Thread(target=run,daemon=True).start()
-    return jsonify({"accepted":True,"message":"Publishing started"}),202
+        try:
+            factory.publish(job_id)
+        except Exception as exc:
+            logging.exception("Publish failed for job %s", job_id)
+            # Factory.publish records its own failure state; do not overwrite a
+            # successful or pending result if a later exception is raised.
+            with factory.db() as con:
+                row = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row and row["status"] == "publishing":
+                factory.update_job(job_id, "publish_failed", {}, str(exc))
+    Thread(target=run, daemon=True).start()
+    return jsonify({"accepted": True, "message": "Publishing started"}), 202
+
+
 @app.post("/api/analytics/refresh")
 def analytics():
-    Thread(target=factory.collect_analytics,daemon=True).start()
-    return jsonify({"accepted":True,"message":"Analytics refresh started"}),202
+    Thread(target=factory.collect_analytics, daemon=True).start()
+    return jsonify({"accepted": True, "message": "Analytics refresh started"}), 202
+
 
 def scheduled_cycle():
     try:
-        if factory.status().get("created_today",0) >= int(factory.config.get("daily_target",3)):
+        if factory.status().get("created_today", 0) >= int(factory.config.get("daily_target", 3)):
             return
         factory.research()
-        job=factory.create_video()
-        enabled = any(p.get("enabled") for p in factory.config.get("platforms",{}).values())
-        if job.get("status")=="ready" and factory.config.get("auto_publish") and enabled:
+        job = factory.create_video()
+        enabled = any(p.get("enabled") for p in factory.config.get("platforms", {}).values())
+        if job.get("status") == "ready" and factory.config.get("auto_publish") and enabled:
             factory.publish(job["id"])
-    except Exception: logging.exception("Scheduled production cycle failed")
+    except Exception:
+        logging.exception("Scheduled production cycle failed")
+
 
 def start_background_services(instance=None):
     global factory, scheduler
-    if instance is not None: factory=instance
-    if scheduler is not None: return
+    if instance is not None:
+        factory = instance
+    validate_server_security()
     try:
         from apscheduler.schedulers.background import BackgroundScheduler
         from apscheduler.triggers.cron import CronTrigger
-        scheduler=BackgroundScheduler(timezone=factory.config.get("timezone","Europe/Berlin"))
-        for slot in factory.config.get("publish_times",["09:00","14:00","19:00"]):
-            hour,minute=slot.split(":")
-            scheduler.add_job(scheduled_cycle,CronTrigger(hour=int(hour),minute=int(minute)),id="daily-"+slot,replace_existing=True, max_instances=1)
-        scheduler.add_job(factory.collect_analytics,"interval",hours=12,id="analytics",replace_existing=True,max_instances=1)
-        scheduler.start()
-    except Exception: logging.exception("Scheduler unavailable; use dashboard controls.")
+        zone = factory.config.get("timezone", "Europe/Berlin")
+        if scheduler is None:
+            scheduler = BackgroundScheduler(timezone=zone)
+        elif scheduler.running:
+            scheduler.remove_all_jobs()
+            scheduler.configure(timezone=zone)
+        else:
+            scheduler.configure(timezone=zone)
+        for slot in factory.config.get("publish_times", ["09:00", "14:00", "19:00"]):
+            if not isinstance(slot, str) or not re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d", slot):
+                raise ValueError(f"Invalid publishing time in saved settings: {slot!r}")
+            hour, minute = map(int, slot.split(":"))
+            scheduler.add_job(scheduled_cycle, CronTrigger(hour=hour, minute=minute, timezone=zone),
+                              id="daily-" + slot, replace_existing=True, max_instances=1,
+                              coalesce=True, misfire_grace_time=300)
+        scheduler.add_job(factory.collect_analytics, "interval", hours=12,
+                          id="analytics", replace_existing=True, max_instances=1, coalesce=True)
+        if not scheduler.running:
+            scheduler.start()
+    except Exception:
+        logging.exception("Scheduler unavailable; check timezone and publishing-time settings.")
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
+    validate_server_security()
     start_background_services()
-    app.run(host=os.getenv("FACTORY_HOST","127.0.0.1"),port=int(os.getenv("FACTORY_PORT","8765")),debug=False)
+    app.run(host=os.getenv("FACTORY_HOST", "127.0.0.1"),
+            port=int(os.getenv("FACTORY_PORT", "8765")), debug=False)

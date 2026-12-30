@@ -3,6 +3,8 @@ import unittest
 from unittest.mock import patch
 
 from factory.core import Factory
+from factory.publishers import Publisher
+import json
 
 
 class ReliabilityTests(unittest.TestCase):
@@ -74,8 +76,23 @@ class ReliabilityTests(unittest.TestCase):
             self.assertEqual(self.factory.jobs()[0]["status"], "published_partial")
             self.factory.publish(job_id)
             self.assertEqual(self.factory.jobs()[0]["status"], "published")
-            publisher.return_value.publish_all.assert_called_once() if False else None
             self.assertEqual(publisher.return_value.publish_all.call_count, 2)
+
+    def test_publisher_skips_platform_already_successful(self):
+        self.factory.save_config({"platforms": {
+            "youtube": {"enabled": True},
+            "tiktok": {"enabled": True},
+        }})
+        publisher = Publisher(self.factory)
+        job = {"published_json": json.dumps({
+            "youtube": {"ok": True, "video_id": "already-posted"}
+        })}
+        with patch.object(publisher, "youtube_upload") as youtube, \
+             patch.object(publisher, "tiktok_upload", return_value={"ok": True, "video_id": "new"}) as tiktok:
+            result = publisher.publish_all(job)
+        youtube.assert_not_called()
+        tiktok.assert_called_once_with(job)
+        self.assertEqual(result["youtube"]["video_id"], "already-posted")
 
     def test_publish_claim_prevents_second_upload(self):
         video = self.factory.output / "ready.mp4"

@@ -19,3 +19,6 @@ client_secret*.json
 factory.sqlite3
 videos/
 frames/
+
+# Local-only runtime configuration
+config.json

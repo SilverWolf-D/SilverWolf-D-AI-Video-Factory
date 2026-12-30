@@ -40,7 +40,13 @@ def validate_server_security() -> None:
 @app.before_request
 def protect_remote_api():
     host = os.getenv("FACTORY_HOST", "127.0.0.1").strip()
-    if _is_loopback_host(host):
+    # Serve only the static dashboard shell unauthenticated so the Android
+    # companion can inject its token; all data and action routes stay protected.
+    try:
+        request_is_local = ipaddress.ip_address(request.remote_addr or "").is_loopback
+    except ValueError:
+        request_is_local = False
+    if request.path in {"/", "/api/health"} or _is_loopback_host(host) or request_is_local:
         return None
     expected = os.getenv("FACTORY_API_TOKEN", "").strip()
     supplied = request.headers.get("X-Factory-Token", "")

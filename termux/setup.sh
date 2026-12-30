@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -e
 pkg update -y
-pkg install -y python ffmpeg git
+pkg install -y python ffmpeg git termux-api
 python -m pip install --upgrade pip
 REPO_DIR="$HOME/ai-video-factory"
 if [ ! -d "$REPO_DIR/.git" ]; then

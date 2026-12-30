@@ -8,6 +8,14 @@ class ServerSecurityTests(unittest.TestCase):
     def setUp(self):
         self.client = server_module.app.test_client()
 
+    def test_dashboard_shell_loads_but_data_api_remains_protected(self):
+        with patch.dict("os.environ", {
+            "FACTORY_HOST": "0.0.0.0",
+            "FACTORY_API_TOKEN": "c" * 48,
+        }, clear=False):
+            self.assertEqual(self.client.get("/").status_code, 200)
+            self.assertEqual(self.client.get("/api/status").status_code, 401)
+
     def test_remote_api_rejects_missing_token(self):
         with patch.dict("os.environ", {
             "FACTORY_HOST": "0.0.0.0",

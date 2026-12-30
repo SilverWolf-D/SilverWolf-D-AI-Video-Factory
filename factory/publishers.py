@@ -10,14 +10,27 @@ class Publisher:
 
     def publish_all(self, job: dict) -> dict:
         result = {}
-        platforms = self.cfg.get("platforms",{})
-        if platforms.get("youtube",{}).get("enabled"):
-            try: result["youtube"] = self.youtube_upload(job)
-            except Exception as exc: result["youtube"] = {"ok":False,"error":str(exc)}
-        if platforms.get("tiktok",{}).get("enabled"):
-            try: result["tiktok"] = self.tiktok_upload(job)
-            except Exception as exc: result["tiktok"] = {"ok":False,"error":str(exc)}
-        if not result: result["setup"] = {"ok":False,"error":"Enable and authorize at least one platform in Settings."}
+        platforms = self.cfg.get("platforms", {})
+        try:
+            previous = json.loads(job.get("published_json") or "{}")
+        except (TypeError, ValueError):
+            previous = {}
+        # A successful platform upload is immutable for this job. On retry,
+        # preserve it and only call platforms that failed or were not attempted.
+        if platforms.get("youtube", {}).get("enabled"):
+            if previous.get("youtube", {}).get("ok"):
+                result["youtube"] = previous["youtube"]
+            else:
+                try: result["youtube"] = self.youtube_upload(job)
+                except Exception as exc: result["youtube"] = {"ok": False, "error": str(exc)}
+        if platforms.get("tiktok", {}).get("enabled"):
+            if previous.get("tiktok", {}).get("ok"):
+                result["tiktok"] = previous["tiktok"]
+            else:
+                try: result["tiktok"] = self.tiktok_upload(job)
+                except Exception as exc: result["tiktok"] = {"ok": False, "error": str(exc)}
+        if not result:
+            result["setup"] = {"ok": False, "error": "Enable and authorize at least one platform in Settings."}
         return result
 
     def youtube_service(self):

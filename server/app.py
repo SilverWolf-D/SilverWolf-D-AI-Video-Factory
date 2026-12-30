@@ -127,14 +127,11 @@ def publish(job_id):
     def run():
         try:
             factory.publish(job_id)
-        except Exception as exc:
-            logging.exception("Publish failed for job %s", job_id)
-            # Factory.publish records its own failure state; do not overwrite a
-            # successful or pending result if a later exception is raised.
-            with factory.db() as con:
-                row = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if row and row["status"] == "publishing":
-                factory.update_job(job_id, "publish_failed", {}, str(exc))
+        except Exception:
+            # Factory.publish owns the state transition. In particular, a
+            # duplicate request must never overwrite another request's
+            # in-progress 'publishing' state.
+            logging.exception("Publish request failed for job %s", job_id)
     Thread(target=run, daemon=True).start()
     return jsonify({"accepted": True, "message": "Publishing started"}), 202
 

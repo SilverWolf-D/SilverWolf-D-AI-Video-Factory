@@ -69,6 +69,9 @@ The scheduler refreshes analytics twice per day. Changing publishing times or ti
 The Android app is a WebView dashboard; the phone can run the lightweight Python API while the Victus/PC handles rendering. The Termux setup now clones the complete repository, installs the server dependencies, and creates a random API token:
 
 ```bash
+pkg update && pkg install git
+git clone https://github.com/SilverWolf-D/SilverWolf-D-AI-Video-Factory.git ai-video-factory
+cd ai-video-factory
 bash termux/setup.sh
 bash termux/start-server.sh
 ```

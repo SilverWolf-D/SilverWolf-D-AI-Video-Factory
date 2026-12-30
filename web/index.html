@@ -29,7 +29,8 @@ label{color:#bdcbe2}section{margin-top:24px}.wide{width:100%}
 <section><h2>Discovered trend candidates</h2><pre id="trends">Run research to populate this list.</pre></section>
 <section><h2>Performance analytics</h2><pre id="metrics">No analytics collected yet.</pre></section>
 <script>
-function apiHeaders(extra={}){const token=localStorage.getItem('factoryApiToken')||'';return {...extra,...(token?{'X-Factory-Token':token}:{})}}\nasync function get(p){let r=await fetch(p,{headers:apiHeaders()});if(!r.ok)throw Error(await r.text());return r.json()}
+function apiHeaders(extra={}){const token=localStorage.getItem('factoryApiToken')||'';return {...extra,...(token?{'X-Factory-Token':token}:{})}}
+async function get(p){let r=await fetch(p,{headers:apiHeaders()});if(!r.ok)throw Error(await r.text());return r.json()}
 async function post(p,b={}){let r=await fetch(p,{method:'POST',headers:apiHeaders({'Content-Type':'application/json'}),body:JSON.stringify(b)});if(!r.ok)throw Error(await r.text());setTimeout(refresh,1000)}
 async function generateCustom(){let t=document.getElementById('topic').value.trim();await post('/api/generate',{topic:t||null})}
 async function save(){const apiToken=document.getElementById('apiToken').value.trim();if(apiToken&&apiToken.length<32){alert('The phone-server token must be at least 32 characters.');return}if(apiToken)localStorage.setItem('factoryApiToken',apiToken);else localStorage.removeItem('factoryApiToken');await post('/api/config',{auto_publish:document.getElementById('auto').checked,daily_target:Number(document.getElementById('target').value),publish_times:document.getElementById('times').value.split(',').map(x=>x.trim()).filter(Boolean),platforms:{youtube:{enabled:document.getElementById('yt').checked},tiktok:{enabled:document.getElementById('tt').checked}}});setTimeout(refresh,500)}

@@ -62,11 +62,23 @@ If no platform is enabled and authorized, generated videos remain local; the app
 
 ## Analytics and privacy
 
-The scheduler refreshes analytics twice per day. YouTube uses Data API statistics. TikTok metrics require the appropriate user scope and a valid token. All job history and analytics are stored in local SQLite. Keep `youtube-client.json`, OAuth token files and `.env` out of Git.
+The scheduler refreshes analytics twice per day. Changing publishing times or timezone in the dashboard now reloads the running schedule. YouTube uses Data API statistics. TikTok metrics require the appropriate user scope and a valid token. All job history and analytics are stored in local SQLite. Keep `youtube-client.json`, OAuth token files, API tokens and `.env` out of Git.
 
-## Spare Android phone
+## Spare Android phone (authenticated LAN mode)
 
-The Android app is a WebView remote dashboard. A spare phone can run the Python API using Termux with `FACTORY_HOST=0.0.0.0`; use the phone's LAN address in the companion app. Disable battery optimization for Termux and keep the phone powered and ventilated. Android/OEM policies may still stop background work. Do not expose port 8765 to the public internet: the lightweight LAN server does not yet include internet-facing authentication.
+The Android app is a WebView dashboard; the phone can run the lightweight Python API while the Victus/PC handles rendering. The Termux setup now clones the complete repository, installs the server dependencies, and creates a random API token:
+
+```bash
+pkg update && pkg install git
+git clone https://github.com/SilverWolf-D/SilverWolf-D-AI-Video-Factory.git ai-video-factory
+cd ai-video-factory
+bash termux/setup.sh
+bash termux/start-server.sh
+```
+
+Copy the token printed by setup into the Android companion app together with the phone's LAN URL (for example `http://192.168.1.20:8765`). The API refuses non-loopback binding unless `FACTORY_API_TOKEN` is set to at least 32 characters. Keep the phone and PC on a trusted local network; this lightweight setup uses HTTP, so do not port-forward it or expose it to the public internet. For access outside your home network, use a properly configured VPN rather than a public port.
+
+Disable battery optimization for Termux, keep the phone powered and ventilated, and remember that Android/OEM policies may still stop background work. The phone is suitable for the API, scheduler and research; it is not the recommended video-rendering device.
 
 ## CI artifacts
 

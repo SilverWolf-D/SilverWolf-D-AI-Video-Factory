@@ -1,6 +1,8 @@
 from __future__ import annotations
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, textwrap, logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
+import tempfile
 from pathlib import Path
 from typing import Any
 import feedparser, requests
@@ -75,10 +77,46 @@ class Factory:
         self._init_db()
 
     def save_config(self, updates: dict) -> dict:
-        allowed = {"auto_publish", "publish_times", "daily_target", "platforms"}
+        if not isinstance(updates, dict):
+            raise ValueError("Settings must be a JSON object.")
+        allowed = {"auto_publish", "publish_times", "daily_target", "platforms", "timezone"}
         clean = {k:v for k,v in updates.items() if k in allowed}
+        if "auto_publish" in clean and not isinstance(clean["auto_publish"], bool):
+            raise ValueError("auto_publish must be true or false.")
+        if "daily_target" in clean:
+            value = clean["daily_target"]
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 10:
+                raise ValueError("daily_target must be an integer from 1 to 10.")
+        if "publish_times" in clean:
+            slots = clean["publish_times"]
+            if not isinstance(slots, list) or not 1 <= len(slots) <= 6:
+                raise ValueError("Provide between 1 and 6 publishing times.")
+            if any(not isinstance(x, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", x) for x in slots):
+                raise ValueError("Publishing times must use 24-hour HH:MM format.")
+            if len(set(slots)) != len(slots):
+                raise ValueError("Publishing times must be unique.")
+        if "timezone" in clean:
+            try: ZoneInfo(clean["timezone"])
+            except Exception as exc: raise ValueError("timezone must be a valid IANA timezone.") from exc
+        if "platforms" in clean:
+            platforms = clean["platforms"]
+            if not isinstance(platforms, dict) or set(platforms) - {"youtube", "tiktok"}:
+                raise ValueError("platforms may contain only youtube and tiktok settings.")
+            for name, value in platforms.items():
+                if not isinstance(value, dict):
+                    raise ValueError(f"{name} settings must be an object.")
+                if "enabled" in value and not isinstance(value["enabled"], bool):
+                    raise ValueError(f"{name}.enabled must be true or false.")
+                if name == "youtube" and value.get("privacy", "public") not in {"private", "unlisted", "public"}:
+                    raise ValueError("YouTube privacy must be private, unlisted, or public.")
+                if name == "tiktok" and value.get("privacy", "SELF_ONLY") not in {
+                    "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"
+                }:
+                    raise ValueError("Unsupported TikTok privacy setting.")
         self.config = deep_merge(self.config, clean)
-        self.config_path.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        temp_path = self.config_path.with_suffix(".json.tmp")
+        temp_path.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        temp_path.replace(self.config_path)
         return self.public_config()
 
     def public_config(self) -> dict:
@@ -104,13 +142,27 @@ class Factory:
                 platform_video_id TEXT, views INTEGER DEFAULT 0, likes INTEGER DEFAULT 0,
                 comments INTEGER DEFAULT 0, shares INTEGER DEFAULT 0, collected_at TEXT)""")
 
+    def _today_job_rows(self):
+        zone = ZoneInfo(self.config.get("timezone", "Europe/Berlin"))
+        today = datetime.now(zone).date()
+        with self.db() as c:
+            rows = c.execute("SELECT topic,created_at FROM jobs").fetchall()
+        selected = []
+        for row in rows:
+            try:
+                created = datetime.fromisoformat(row["created_at"])
+                if created.tzinfo is None: created = created.replace(tzinfo=timezone.utc)
+                if created.astimezone(zone).date() == today: selected.append(dict(row))
+            except (TypeError, ValueError):
+                continue
+        return selected
+
     def status(self) -> dict:
         with self.db() as c:
             total = c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
             ready = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('ready','scheduled')").fetchone()[0]
-            published = c.execute("SELECT COUNT(*) FROM jobs WHERE status='published'").fetchone()[0]
-            today = datetime.now().date().isoformat()
-            today_count = c.execute("SELECT COUNT(*) FROM jobs WHERE substr(created_at,1,10)=?",(today,)).fetchone()[0]
+            published = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('published','published_pending')").fetchone()[0]
+        today_count = len(self._today_job_rows())
         return {"service":"running","total_jobs":total,"ready_to_publish":ready,"published":published,
                 "created_today":today_count,"daily_target":self.config["daily_target"],
                 "auto_publish":self.config["auto_publish"],"data_directory":str(self.data)}
@@ -207,45 +259,59 @@ class Factory:
         return ImageFont.load_default()
 
     def _render(self, title: str, script: str, fmt: str, dest: Path):
-        cfg = self.config["render"]; w,h,fps = cfg["width"],cfg["height"],cfg["fps"]
-        sentences = re.split(r"(?<=[.!?])\s+",script)
-        chunks = [s.strip() for s in sentences if s.strip()]
+        cfg = self.config["render"]
+        w, h, fps = int(cfg["width"]), int(cfg["height"]), int(cfg["fps"])
+        sentences = re.split(r"(?<=[.!?])\s+", script)
+        chunks = [item.strip() for item in sentences if item.strip()]
         slides = [title] + chunks[:4] + ["Follow for more evidence-led discoveries."]
         slide_count = len(slides)
-        for i, text in enumerate(slides):
-            im = Image.new("RGB",(w,h),(8+(i*3)%20,15+(i*5)%25,34+(i*7)%35))
-            d = ImageDraw.Draw(im)
-            d.rounded_rectangle((45,150,w-45,h-150),radius=42,outline=(92,172,255),width=5)
-            d.text((90,220),f"{fmt.replace('_',' ').upper()}  •  {i+1}/{slide_count}",font=self._font(30,True),fill=(125,195,255))
-            lines = textwrap.wrap(text,width=25)
-            y = 560 if i == 0 else 480
-            for line in lines[:8]:
-                d.text((90,y),line,font=self._font(55,True),fill=(248,250,255),stroke_width=1,stroke_fill=(25,35,55))
-                y += 86
-            d.text((90,h-280),"A new idea to explore",font=self._font(25),fill=(155,177,210))
-            im.save(self.frames / f"slide_{i:02d}.png")
-        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-        duration = max(30,int(cfg.get("duration_seconds",45)))
-        cmd = [ffmpeg,"-y","-framerate",f"1/{max(1,duration//slide_count)}","-i",str(self.frames/"slide_%02d.png"),
-               "-vf",f"scale={w}:{h},fps={fps},format=yuv420p","-t",str(duration),"-c:v","libx264","-preset","veryfast","-crf","23","-movflags","+faststart",str(dest)]
-        subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=240)
+        # Each render gets an isolated frame directory: concurrent jobs cannot overwrite
+        # one another and stale frames from an earlier, longer script cannot leak in.
+        with tempfile.TemporaryDirectory(prefix=dest.stem + "-", dir=self.frames) as frame_root:
+            frame_dir = Path(frame_root)
+            for i, text in enumerate(slides):
+                im = Image.new("RGB", (w, h), (8+(i*3)%20, 15+(i*5)%25, 34+(i*7)%35))
+                d = ImageDraw.Draw(im)
+                d.rounded_rectangle((45,150,w-45,h-150),radius=42,outline=(92,172,255),width=5)
+                d.text((90,220),f"{fmt.replace('_',' ').upper()}  •  {i+1}/{slide_count}",
+                       font=self._font(30,True),fill=(125,195,255))
+                lines = textwrap.wrap(text,width=25)
+                y = 560 if i == 0 else 480
+                for line in lines[:8]:
+                    d.text((90,y),line,font=self._font(55,True),fill=(248,250,255),
+                           stroke_width=1,stroke_fill=(25,35,55))
+                    y += 86
+                d.text((90,h-280),"A new idea to explore",font=self._font(25),fill=(155,177,210))
+                im.save(frame_dir / f"slide_{i:02d}.png")
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            duration = max(30, int(cfg.get("duration_seconds",45)))
+            cmd = [ffmpeg,"-y","-framerate",f"{slide_count}/{duration}",
+                   "-i",str(frame_dir/"slide_%02d.png"),
+                   "-vf",f"scale={w}:{h},fps={fps},format=yuv420p","-t",str(duration),
+                   "-c:v","libx264","-preset","veryfast","-crf","23",
+                   "-movflags","+faststart",str(dest)]
+            subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=240)
         # Optional offline Piper voice-over; absence never blocks production.
         exe, model = self.config.get("piper_executable",""), self.config.get("piper_model","")
         if exe and model and Path(exe).exists() and Path(model).exists():
             wav = dest.with_suffix(".wav")
             try:
-                subprocess.run([exe,"--model",model,"--output_file",str(wav)],input=script,text=True,check=True,timeout=120,capture_output=True)
+                subprocess.run([exe,"--model",model,"--output_file",str(wav)],input=script,text=True,
+                               check=True,timeout=120,capture_output=True)
                 voiced = dest.with_name(dest.stem+"-voice.mp4")
-                subprocess.run([ffmpeg,"-y","-i",str(dest),"-i",str(wav),"-c:v","copy","-c:a","aac","-shortest","-movflags","+faststart",str(voiced)],
+                subprocess.run([ffmpeg,"-y","-i",str(dest),"-i",str(wav),"-c:v","copy","-c:a","aac",
+                                "-shortest","-movflags","+faststart",str(voiced)],
                                check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=180)
-                voiced.replace(dest); wav.unlink(missing_ok=True)
-            except Exception as exc: LOG.warning("Piper voice-over skipped: %s",exc)
+                voiced.replace(dest)
+            except Exception as exc:
+                LOG.warning("Piper voice-over skipped: %s",exc)
+            finally:
+                wav.unlink(missing_ok=True)
 
     def create_video(self, topic: str | None = None) -> dict:
         if not topic:
             if not self.trends_cache: self.research()
-            with self.db() as con:
-                used = {r[0] for r in con.execute("SELECT topic FROM jobs WHERE substr(created_at,1,10)=?",(datetime.now().date().isoformat(),)).fetchall()}
+            used = {row["topic"] for row in self._today_job_rows()}
             fresh = [t for t in self.trends_cache if t["title"] not in used]
             if fresh: topic = fresh[0]["title"]
             elif self.trends_cache: topic = self.trends_cache[0]["title"] + " — deeper context"
@@ -263,6 +329,7 @@ class Factory:
             status,error = "ready",""
         except Exception as exc:
             LOG.exception("Render failed")
+            dest.unlink(missing_ok=True)
             status,error = "failed",str(exc)
         with self.db() as c:
             cur = c.execute("""INSERT INTO jobs(topic,niche,format,title,description,script,video_path,status,created_at,error)
@@ -279,16 +346,31 @@ class Factory:
     def publish(self, job_id: int) -> dict:
         from .publishers import Publisher
         with self.db() as c:
-            row = c.execute("SELECT * FROM jobs WHERE id=?",(job_id,)).fetchone()
-        if not row: raise ValueError("Job not found")
-        if row["status"] not in ("ready","scheduled","publish_failed"): raise ValueError("Job is not ready to publish")
-        results = Publisher(self).publish_all(dict(row))
-        success = any(v.get("ok") for v in results.values())
-        pending = any(v.get("ok") and v.get("status") not in (None,"PUBLISH_COMPLETE") for v in results.values())
-        final_status = "published_pending" if success and pending else ("published" if success else "publish_failed")
-        self.update_job(job_id,final_status,results,
-                        "; ".join(v.get("error","") for v in results.values() if not v.get("ok")))
-        return results
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                raise ValueError("Job not found")
+            if row["status"] not in ("ready", "scheduled", "publish_failed"):
+                raise ValueError("Job is not ready to publish or is already being processed.")
+            if not row["video_path"] or not Path(row["video_path"]).is_file():
+                raise ValueError("The generated video file is missing.")
+            claimed = c.execute(
+                "UPDATE jobs SET status='publishing',error='' WHERE id=? AND status IN ('ready','scheduled','publish_failed')",
+                (job_id,)
+            ).rowcount
+            if claimed != 1:
+                raise ValueError("This job has already been claimed for publishing.")
+        try:
+            results = Publisher(self).publish_all(dict(row))
+            success = any(v.get("ok") for v in results.values())
+            pending = any(v.get("ok") and v.get("status") not in (None,"PUBLISH_COMPLETE")
+                          for v in results.values())
+            final_status = "published_pending" if success and pending else ("published" if success else "publish_failed")
+            self.update_job(job_id, final_status, results,
+                            "; ".join(v.get("error","") for v in results.values() if not v.get("ok")))
+            return results
+        except Exception as exc:
+            self.update_job(job_id, "publish_failed", {}, str(exc))
+            raise
 
     def collect_analytics(self):
         from .publishers import Publisher

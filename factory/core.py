@@ -91,7 +91,7 @@ class Factory:
             slots = clean["publish_times"]
             if not isinstance(slots, list) or not 1 <= len(slots) <= 6:
                 raise ValueError("Provide between 1 and 6 publishing times.")
-            if any(not isinstance(x, str) or not re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d", x) for x in slots):
+            if any(not isinstance(x, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", x) for x in slots):
                 raise ValueError("Publishing times must use 24-hour HH:MM format.")
             if len(set(slots)) != len(slots):
                 raise ValueError("Publishing times must be unique.")
@@ -261,7 +261,7 @@ class Factory:
     def _render(self, title: str, script: str, fmt: str, dest: Path):
         cfg = self.config["render"]
         w, h, fps = int(cfg["width"]), int(cfg["height"]), int(cfg["fps"])
-        sentences = re.split(r"(?<=[.!?])\\s+", script)
+        sentences = re.split(r"(?<=[.!?])\s+", script)
         chunks = [item.strip() for item in sentences if item.strip()]
         slides = [title] + chunks[:4] + ["Follow for more evidence-led discoveries."]
         slide_count = len(slides)

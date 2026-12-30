@@ -381,11 +381,14 @@ class Factory:
             else:
                 final_status = "publish_failed"
             self.update_job(job_id, final_status, results,
-                            "; ".join(results.get(name, {}).get("error", "")
-                                      for name in active if not results.get(name, {}).get("ok")))
+                            "; ".join(item.get("error", "") for item in results.values()
+                                      if not item.get("ok") and item.get("error")))
             return results
         except Exception as exc:
-            self.update_job(job_id, "publish_failed", {}, str(exc))
+            preserved = locals().get("previous", {})
+            has_success = any(item.get("ok") for item in preserved.values())
+            self.update_job(job_id, "published_partial" if has_success else "publish_failed",
+                            preserved, str(exc))
             raise
 
     def collect_analytics(self):

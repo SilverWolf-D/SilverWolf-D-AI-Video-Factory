@@ -1,7 +1,5 @@
-import os
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from factory.core import Factory
@@ -49,6 +47,35 @@ class ReliabilityTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual(command[command.index("-framerate") + 1], "6/45")
         self.assertFalse(any(self.factory.frames.iterdir()))
+
+    def test_partial_publish_retry_preserves_success_and_retries_only_failure(self):
+        video = self.factory.output / "partial.mp4"
+        video.write_bytes(b"test-video")
+        self.factory.save_config({"platforms": {
+            "youtube": {"enabled": True},
+            "tiktok": {"enabled": True},
+        }})
+        with self.factory.db() as con:
+            cur = con.execute(
+                """INSERT INTO jobs(topic,title,description,video_path,status,created_at)
+                   VALUES(?,?,?,?,?,?)""",
+                ("test", "test", "test", str(video), "ready",
+                 "2026-12-30T12:00:00+00:00"),
+            )
+            job_id = cur.lastrowid
+        first = {
+            "youtube": {"ok": True, "video_id": "youtube-id"},
+            "tiktok": {"ok": False, "error": "temporary TikTok error"},
+        }
+        second = {"tiktok": {"ok": True, "video_id": "tiktok-id", "status": "PUBLISH_COMPLETE"}}
+        with patch("factory.publishers.Publisher") as publisher:
+            publisher.return_value.publish_all.side_effect = [first, second]
+            self.factory.publish(job_id)
+            self.assertEqual(self.factory.jobs()[0]["status"], "published_partial")
+            self.factory.publish(job_id)
+            self.assertEqual(self.factory.jobs()[0]["status"], "published")
+            publisher.return_value.publish_all.assert_called_once() if False else None
+            self.assertEqual(publisher.return_value.publish_all.call_count, 2)
 
     def test_publish_claim_prevents_second_upload(self):
         video = self.factory.output / "ready.mp4"

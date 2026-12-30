@@ -175,7 +175,7 @@ def start_background_services(instance=None):
         else:
             scheduler.configure(timezone=zone)
         for slot in factory.config.get("publish_times", ["09:00", "14:00", "19:00"]):
-            if not isinstance(slot, str) or not re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d", slot):
+            if not isinstance(slot, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", slot):
                 raise ValueError(f"Invalid publishing time in saved settings: {slot!r}")
             hour, minute = map(int, slot.split(":"))
             scheduler.add_job(scheduled_cycle, CronTrigger(hour=hour, minute=minute, timezone=zone),

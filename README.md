@@ -64,9 +64,22 @@ If no platform is enabled and authorized, generated videos remain local; the app
 
 The scheduler refreshes analytics twice per day. Changing publishing times or timezone in the dashboard now reloads the running schedule. YouTube uses Data API statistics. TikTok metrics require the appropriate user scope and a valid token. All job history and analytics are stored in local SQLite. Keep `youtube-client.json`, OAuth token files, API tokens and `.env` out of Git.
 
-## Spare Android phone (authenticated LAN mode)
+## Android companion and optional Termux host
 
-The Android app is a WebView dashboard; the phone can run the lightweight Python API while the Victus/PC handles rendering. The Termux setup now clones the complete repository, installs the server dependencies, and creates a random API token:
+**Recommended setup:** run the Windows desktop app on the Victus/PC so that the PC performs research, scheduling and video rendering. Use the Android app as a remote dashboard.
+
+To allow the Android app to connect to the Windows PC over your trusted home Wi-Fi, open PowerShell and create a strong local API token:
+
+```powershell
+$token = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+[Environment]::SetEnvironmentVariable("FACTORY_API_TOKEN", $token, "User")
+[Environment]::SetEnvironmentVariable("FACTORY_HOST", "0.0.0.0", "User")
+$token
+```
+
+Restart AI Video Factory. If Windows Firewall prompts, allow access on **Private networks only**. In the Android companion app, enter the PC's LAN IP (for example `http://192.168.1.20:8765`) and the token printed by PowerShell. Loopback access on the PC itself remains available without the token; remote clients must provide it. Do not port-forward port 8765 or expose it to the public internet. The LAN connection uses HTTP, so only use it on a trusted network; use a properly configured VPN for remote access.
+
+**Optional Termux mode:** a spare Android phone can run the complete server:
 
 ```bash
 pkg update && pkg install git
@@ -76,9 +89,7 @@ bash termux/setup.sh
 bash termux/start-server.sh
 ```
 
-Copy the token printed by setup into the Android companion app together with the phone's LAN URL (for example `http://192.168.1.20:8765`). The API refuses non-loopback binding unless `FACTORY_API_TOKEN` is set to at least 32 characters. Keep the phone and PC on a trusted local network; this lightweight setup uses HTTP, so do not port-forward it or expose it to the public internet. For access outside your home network, use a properly configured VPN rather than a public port.
-
-Disable battery optimization for Termux, keep the phone powered and ventilated, and remember that Android/OEM policies may still stop background work. The phone is suitable for the API, scheduler and research; it is not the recommended video-rendering device.
+Copy the token printed during setup into the Android companion app. Termux mode runs the scheduler and video-rendering pipeline on the phone itself; it does **not** offload rendering to the Victus. Because Android devices can be slow or incompatible with some media binaries, the Windows PC is the recommended production host. Disable battery optimization for Termux, keep the phone powered and ventilated, and remember that Android/OEM policies may still stop background work.
 
 ## CI artifacts
 

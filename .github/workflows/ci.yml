@@ -7,9 +7,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Keep an active build running. GitHub may replace an older pending run
+# in the same group with the newest commit, but it will not terminate a runner
+# that has already started executing jobs.
 concurrency:
-  group: ai-video-factory-${{ github.ref }}
-  cancel-in-progress: true
+  group: ai-video-factory-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   tests:
     runs-on: ubuntu-latest

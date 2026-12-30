@@ -95,6 +95,7 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(result["youtube"]["video_id"], "already-posted")
 
     def test_publish_claim_prevents_second_upload(self):
+        self.factory.save_config({"platforms": {"youtube": {"enabled": True}}})
         video = self.factory.output / "ready.mp4"
         video.write_bytes(b"test-video")
         with self.factory.db() as con:

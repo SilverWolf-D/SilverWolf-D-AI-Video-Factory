@@ -161,7 +161,7 @@ class Factory:
         with self.db() as c:
             total = c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
             ready = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('ready','scheduled')").fetchone()[0]
-            published = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('published','published_pending')").fetchone()[0]
+            published = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('published','published_pending','published_partial')").fetchone()[0]
         today_count = len(self._today_job_rows())
         return {"service":"running","total_jobs":total,"ready_to_publish":ready,"published":published,
                 "created_today":today_count,"daily_target":self.config["daily_target"],
@@ -349,24 +349,40 @@ class Factory:
             row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             if not row:
                 raise ValueError("Job not found")
-            if row["status"] not in ("ready", "scheduled", "publish_failed"):
+            if row["status"] not in ("ready", "scheduled", "publish_failed", "published_partial"):
                 raise ValueError("Job is not ready to publish or is already being processed.")
             if not row["video_path"] or not Path(row["video_path"]).is_file():
                 raise ValueError("The generated video file is missing.")
             claimed = c.execute(
-                "UPDATE jobs SET status='publishing',error='' WHERE id=? AND status IN ('ready','scheduled','publish_failed')",
+                "UPDATE jobs SET status='publishing',error='' WHERE id=? AND status IN ('ready','scheduled','publish_failed','published_partial')",
                 (job_id,)
             ).rowcount
             if claimed != 1:
                 raise ValueError("This job has already been claimed for publishing.")
         try:
-            results = Publisher(self).publish_all(dict(row))
-            success = any(v.get("ok") for v in results.values())
-            pending = any(v.get("ok") and v.get("status") not in (None,"PUBLISH_COMPLETE")
-                          for v in results.values())
-            final_status = "published_pending" if success and pending else ("published" if success else "publish_failed")
+            previous = json.loads(row["published_json"] or "{}")
+            new_results = Publisher(self).publish_all(dict(row))
+            results = {**previous, **new_results}
+            active = [name for name, cfg in self.config.get("platforms", {}).items()
+                      if cfg.get("enabled")]
+            success = any(results.get(name, {}).get("ok") for name in active)
+            failed = any(not results.get(name, {}).get("ok") for name in active)
+            pending = any(
+                results.get(name, {}).get("ok")
+                and results.get(name, {}).get("status") not in (None, "PUBLISH_COMPLETE")
+                for name in active
+            )
+            if success and failed:
+                final_status = "published_partial"
+            elif success and pending:
+                final_status = "published_pending"
+            elif success:
+                final_status = "published"
+            else:
+                final_status = "publish_failed"
             self.update_job(job_id, final_status, results,
-                            "; ".join(v.get("error","") for v in results.values() if not v.get("ok")))
+                            "; ".join(results.get(name, {}).get("error", "")
+                                      for name in active if not results.get(name, {}).get("ok")))
             return results
         except Exception as exc:
             self.update_job(job_id, "publish_failed", {}, str(exc))
@@ -376,24 +392,53 @@ class Factory:
         from .publishers import Publisher
         publisher = Publisher(self)
         with self.db() as c:
-            rows = c.execute("SELECT id,published_json FROM jobs WHERE status IN ('published','published_pending')").fetchall()
+            rows = c.execute(
+                "SELECT id,published_json FROM jobs WHERE status IN ('published','published_pending','published_partial')"
+            ).fetchall()
         collected = []
         for row in rows:
             try:
                 ids = json.loads(row["published_json"] or "{}")
+                changed = False
                 for platform, item in ids.items():
                     if item.get("ok") and item.get("video_id"):
-                        metric = publisher.fetch_metrics(platform,item["video_id"])
+                        metric = publisher.fetch_metrics(platform, item["video_id"])
                         if metric:
                             with self.db() as c:
-                                c.execute("""INSERT INTO metrics(job_id,platform,platform_video_id,views,likes,comments,shares,collected_at)
-                                    VALUES(?,?,?,?,?,?,?,?)""",(row["id"],platform,item["video_id"],metric.get("views",0),metric.get("likes",0),
-                                    metric.get("comments",0),metric.get("shares",0),datetime.now(timezone.utc).isoformat()))
+                                c.execute(
+                                    """INSERT INTO metrics(job_id,platform,platform_video_id,views,likes,comments,shares,collected_at)
+                                       VALUES(?,?,?,?,?,?,?,?)""",
+                                    (row["id"], platform, metric.get("video_id", item["video_id"]),
+                                     metric.get("views", 0), metric.get("likes", 0),
+                                     metric.get("comments", 0), metric.get("shares", 0),
+                                     datetime.now(timezone.utc).isoformat())
+                                )
                             collected.append(metric)
                             if platform == "tiktok" and metric.get("video_id"):
                                 ids[platform]["video_id"] = metric["video_id"]
-                                with self.db() as c:
-                                    c.execute("UPDATE jobs SET published_json=?,status='published' WHERE id=?",
-                                              (json.dumps(ids),row["id"]))
-            except Exception as exc: LOG.warning("Analytics failed for job %s: %s",row["id"],exc)
+                                ids[platform]["status"] = "PUBLISH_COMPLETE"
+                                changed = True
+                if changed:
+                    active = [name for name, cfg in self.config.get("platforms", {}).items()
+                              if cfg.get("enabled")]
+                    success = any(ids.get(name, {}).get("ok") for name in active)
+                    failed = any(not ids.get(name, {}).get("ok") for name in active)
+                    pending = any(
+                        ids.get(name, {}).get("ok")
+                        and ids.get(name, {}).get("status") not in (None, "PUBLISH_COMPLETE")
+                        for name in active
+                    )
+                    if success and failed:
+                        status = "published_partial"
+                    elif success and pending:
+                        status = "published_pending"
+                    elif success:
+                        status = "published"
+                    else:
+                        status = "publish_failed"
+                    with self.db() as c:
+                        c.execute("UPDATE jobs SET published_json=?,status=? WHERE id=?",
+                                  (json.dumps(ids), status, row["id"]))
+            except Exception as exc:
+                LOG.warning("Analytics failed for job %s: %s", row["id"], exc)
         return collected

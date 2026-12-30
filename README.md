@@ -58,7 +58,7 @@ The adapter queries creator privacy options before upload. Never commit tokens o
 3. Enable **Automatically publish generated videos** and the platform toggles.
 4. Keep the Windows PC/server awake at the three configured schedule times.
 
-If no platform is enabled and authorized, generated videos remain local; the app does not claim that a post succeeded.
+If no platform is enabled and authorized, generated videos remain local; the app does not claim that a post succeeded. If one platform succeeds and another fails, the successful post is preserved and the dashboard offers a retry for the failed platform without uploading the successful post again.
 
 ## Analytics and privacy
 

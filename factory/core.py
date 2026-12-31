@@ -252,11 +252,19 @@ class Factory:
                 [(x["title"],x["link"],x["summary"],x["source"],x["niche"],x["published"],x["score"],datetime.now(timezone.utc).isoformat()) for x in found])
         return self.trends_cache
 
-    def _script(self, topic: str, fmt: str) -> str:
+    def _script(self, topic: str, fmt: str, evidence: str = "", source: str = "") -> str:
+        evidence = re.sub(r"\\s+", " ", evidence or "").strip()[:1200]
+        source = (source or "").strip()[:300]
         prompt = ("Write a factual, engaging 35-45 second vertical video narration. "
                   "Use a truthful hook, clear explanation, concise sentences and a closing question. "
-                  "No fabricated statistics, no unsupported claims, no copyrighted quotations. "
-                  f"Selected format: {fmt}. Topic: {topic}. Return narration only.")
+                  "Treat the supplied research notes as the only factual evidence. Do not invent dates, "
+                  "statistics, quotes, people, causal links or details not present in the notes. "
+                  "If the notes are insufficient, keep the narration general and explicitly say what "
+                  "remains unknown. Do not imply that the source proves more than its notes state. "
+                  "No copyrighted quotations. "
+                  f"Selected format: {fmt}. Topic: {topic}. "
+                  f"Research notes: {evidence or 'No verified research notes were available.'}. "
+                  f"Source URL: {source or 'Not supplied'}. Return narration only.")
         try:
             r = requests.post(self.config["ollama_url"],json={"model":self.config["ollama_model"],"prompt":prompt,"stream":False},timeout=75)
             r.raise_for_status()
@@ -311,19 +319,58 @@ class Factory:
         # one another and stale frames from an earlier, longer script cannot leak in.
         with tempfile.TemporaryDirectory(prefix=dest.stem + "-", dir=self.frames) as frame_root:
             frame_dir = Path(frame_root)
+            palette = {
+                "fact_cards": ((8, 20, 42), (92, 172, 255), "DID YOU KNOW?"),
+                "myth_vs_fact": ((28, 16, 38), (236, 145, 255), "MYTH  /  WHAT WE KNOW"),
+                "numbered_list": ((9, 31, 35), (105, 226, 190), "THE COUNTDOWN"),
+                "mini_story": ((35, 22, 12), (255, 190, 105), "THE STORY"),
+                "quiz": ((28, 24, 8), (255, 220, 105), "TEST YOURSELF"),
+                "explainer": ((10, 22, 38), (115, 190, 255), "THE BIG IDEA"),
+            }
+            background, accent, banner = palette.get(fmt, palette["explainer"])
             for i, text in enumerate(slides):
-                im = Image.new("RGB", (w, h), (8+(i*3)%20, 15+(i*5)%25, 34+(i*7)%35))
+                im = Image.new("RGB", (w, h), background)
                 d = ImageDraw.Draw(im)
-                d.rounded_rectangle((45,150,w-45,h-150),radius=42,outline=(92,172,255),width=5)
-                d.text((90,220),f"{fmt.replace('_',' ').upper()}  •  {i+1}/{slide_count}",
-                       font=self._font(30,True),fill=(125,195,255))
-                lines = textwrap.wrap(text,width=25)
+                label = banner if i == 0 else (
+                    "THE ANSWER" if fmt == "quiz" and i == slide_count - 1
+                    else f"PART {i}" if fmt == "mini_story"
+                    else f"POINT {i}" if fmt == "numbered_list"
+                    else f"TAKEAWAY {i}" if fmt == "fact_cards"
+                    else f"SCENE {i}"
+                )
+                if fmt == "myth_vs_fact":
+                    d.rectangle((0, 0, w, h // 2), fill=(42, 20, 48))
+                    d.rectangle((0, h // 2, w, h), fill=(12, 38, 42))
+                    d.rectangle((0, h // 2 - 8, w, h // 2 + 8), fill=accent)
+                elif fmt == "numbered_list":
+                    d.rounded_rectangle((45, 130, w - 45, h - 130), radius=70,
+                                        outline=accent, width=8)
+                    d.ellipse((w - 300, 180, w - 110, 370), outline=accent, width=8)
+                    d.text((w - 250, 225), f"{max(1, i):02d}", font=self._font(62, True), fill=accent)
+                elif fmt == "mini_story":
+                    d.rectangle((55, 140, 75, h - 140), fill=accent)
+                    ydot = 200 + (i * 110) % max(1, h - 600)
+                    d.ellipse((35, ydot, 95, ydot + 60), fill=accent)
+                    d.rounded_rectangle((110, 150, w - 45, h - 150), radius=36,
+                                        outline=accent, width=4)
+                elif fmt == "quiz":
+                    d.rounded_rectangle((55, 170, w - 55, h - 170), radius=90,
+                                        outline=accent, width=7)
+                    d.text((w - 250, 210), "?", font=self._font(150, True), fill=accent)
+                else:
+                    d.rounded_rectangle((45, 150, w - 45, h - 150), radius=42,
+                                        outline=accent, width=5)
+                    d.rectangle((45, 150, 65, h - 150), fill=accent)
+                d.text((90, 220), f"{label}  •  {i+1}/{slide_count}",
+                       font=self._font(30, True), fill=accent)
+                lines = textwrap.wrap(text, width=25)
                 y = 560 if i == 0 else 480
                 for line in lines[:8]:
-                    d.text((90,y),line,font=self._font(55,True),fill=(248,250,255),
-                           stroke_width=1,stroke_fill=(25,35,55))
+                    d.text((90, y), line, font=self._font(55, True), fill=(248, 250, 255),
+                           stroke_width=1, stroke_fill=(25, 35, 55))
                     y += 86
-                d.text((90,h-280),"A new idea to explore",font=self._font(25),fill=(155,177,210))
+                d.text((90, h - 280), "A new idea to explore",
+                       font=self._font(25), fill=(190, 204, 225))
                 im.save(frame_dir / f"slide_{i:02d}.png")
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             duration = max(30, int(cfg.get("duration_seconds",45)))
@@ -361,7 +408,11 @@ class Factory:
         trend = next((t for t in self.trends_cache if t["title"]==topic),{})
         niche = trend.get("niche","curious facts")
         fmt = self._choose_format(topic)
-        script = self._script(topic,fmt)
+        script = self._script(
+            topic, fmt,
+            evidence=trend.get("summary", ""),
+            source=trend.get("link") or trend.get("source", ""),
+        )
         title = topic[:95]
         desc = f"{title}\n\nAn original short-form explainer. Research topic: {topic}\n#shorts #learn"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

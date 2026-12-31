@@ -76,6 +76,24 @@ class Factory:
         self.db_path = self.data / "factory.sqlite3"
         self.trends_cache: list[dict] = []
         self._init_db()
+        self._restore_trends()
+
+    def _restore_trends(self) -> None:
+        """Restore the most recent trend candidates after an app restart."""
+        with self.db() as c:
+            rows = c.execute(
+                """SELECT title,link,summary,source,niche,published,score
+                   FROM trends ORDER BY id DESC LIMIT 300"""
+            ).fetchall()
+        latest = {}
+        for row in rows:
+            item = dict(row)
+            key = (item.get("link") or item.get("title") or "").casefold()
+            if key and key not in latest:
+                latest[key] = item
+        self.trends_cache = sorted(
+            latest.values(), key=lambda item: item.get("score") or 0, reverse=True
+        )[:100]
 
     def save_config(self, updates: dict) -> dict:
         if not isinstance(updates, dict):
@@ -199,7 +217,15 @@ class Factory:
             url, niche = source.get("url",""), source.get("niche","general")
             if not url: continue
             try:
-                feed = feedparser.parse(url)
+                # feedparser's URL opener has no dependable per-feed timeout.
+                # Fetch explicitly so one stalled RSS host cannot hang a
+                # scheduled production cycle indefinitely.
+                response = requests.get(
+                    url, timeout=(5, 15),
+                    headers={"User-Agent": "AI-Video-Factory/1.0 (+local RSS reader)"}
+                )
+                response.raise_for_status()
+                feed = feedparser.parse(response.content)
                 for item in feed.entries[:30]:
                     title = (getattr(item,"title","") or "").strip()
                     link = getattr(item,"link","")

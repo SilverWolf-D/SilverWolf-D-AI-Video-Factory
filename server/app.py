@@ -280,6 +280,43 @@ def enable_unattended_publishing():
         return jsonify({"error": str(exc)}), 409
 
 
+@app.post("/api/publishing/resolve/<int:job_id>/<platform>")
+def resolve_uncertain_publish(job_id, platform):
+    if platform not in {"youtube", "tiktok"}:
+        return jsonify({"error": "Platform must be youtube or tiktok."}), 404
+    data = request.get_json(silent=True) or {}
+    confirmed_not_posted = data.get("confirmed_not_posted") is True
+    confirmed_posted = data.get("confirmed_posted") is True
+    if confirmed_not_posted == confirmed_posted:
+        return jsonify({"error": "Confirm exactly one outcome: confirmed_not_posted or confirmed_posted."}), 400
+    with factory.db() as con:
+        row = con.execute("SELECT published_json FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return jsonify({"error": "Job not found."}), 404
+        try:
+            results = json.loads(row["published_json"] or "{}")
+        except (TypeError, ValueError):
+            results = {}
+        prior = results.get(platform, {})
+        if not prior.get("uncertain") and prior.get("attempt_state") != "in_progress":
+            return jsonify({"error": "This platform has no unresolved upload attempt."}), 409
+        if confirmed_not_posted:
+            results.pop(platform, None)
+        else:
+            video_id = str(data.get("video_id") or "").strip()
+            if not video_id:
+                return jsonify({"error": "Provide the platform video_id after confirming the post exists."}), 400
+            url = ("https://youtube.com/shorts/" + video_id) if platform == "youtube" else ("https://www.tiktok.com/video/" + video_id)
+            results[platform] = {"ok": True, "video_id": video_id, "url": url,
+                                 "manual_confirmation": True,
+                                 "privacy_status": prior.get("privacy_status"),
+                                 "privacy_level": prior.get("privacy_level")}
+        con.execute("UPDATE jobs SET published_json=?,status='publish_failed',error='' WHERE id=?",
+                    (json.dumps(results), job_id))
+    return jsonify({"resolved": True, "platform": platform,
+                    "next_step": "You can retry the job." if confirmed_not_posted else "The post is recorded; retry to continue any other enabled platform."})
+
+
 @app.post("/api/analytics/refresh")
 def analytics():
     Thread(target=factory.collect_analytics, daemon=True).start()

@@ -22,8 +22,8 @@ label{color:#bdcbe2}section{margin-top:24px}.wide{width:100%}
 <section class="card"><h2>Automation settings</h2><div class="row">
 <label><input type="checkbox" id="auto"> Automatically publish generated videos</label>
 <label><input type="checkbox" id="yt"> YouTube enabled</label><label><input type="checkbox" id="tt"> TikTok enabled</label>
-<label>Daily target <input id="target" type="number" min="1" max="10" value="3" style="width:70px"></label><label>Phone-server API token <input id="apiToken" type="password" autocomplete="off" placeholder="Only needed for LAN access" style="width:260px"></label>
-</div><div class="row"><label>Publish times (24h, comma separated) <input id="times" value="09:00,14:00,19:00" style="width:220px"></label><button onclick="save()">Save settings</button></div>
+<label>Daily target <input id="target" type="number" min="1" max="10" value="3" style="width:70px"></label><label>API token for this browser <input id="apiToken" type="password" autocomplete="off" placeholder="Only needed for LAN access" style="width:260px"></label>
+</div><p class="muted">For remote phone access, this must match FACTORY_API_TOKEN configured on the Windows/Termux host. This field stores the token only in this browser; it does not change the server environment. See README for host setup.</p><div class="row"><label>Publish times (24h, comma separated) <input id="times" value="09:00,14:00,19:00" style="width:220px"></label><button onclick="save()">Save settings</button></div>
 <p class="muted">Platform credentials and developer approval are required before public publishing. See README for setup. TikTok unaudited apps may be restricted to private posts.</p></section>
 <section><h2>Recent production jobs</h2><div id="jobControls" class="grid"></div><pre id="jobs">Loading…</pre></section>
 <section><h2>Discovered trend candidates</h2><pre id="trends">Run research to populate this list.</pre></section>

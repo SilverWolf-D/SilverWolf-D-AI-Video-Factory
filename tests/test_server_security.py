@@ -69,6 +69,7 @@ class ServerSecurityTests(unittest.TestCase):
                 response = self.client.get(f"/api/videos/{job_id}")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.data, b"fake-mp4")
+                response.close()
                 outside = Path(tmp) / "outside.mp4"
                 outside.write_bytes(b"not allowed")
                 with factory.db() as con:

@@ -180,7 +180,7 @@ class Factory:
         zone = ZoneInfo(self.config.get("timezone", "Europe/Berlin"))
         today = datetime.now(zone).date()
         with self.db() as c:
-            rows = c.execute("SELECT topic,created_at FROM jobs").fetchall()
+            rows = c.execute("SELECT topic,created_at,status,video_path FROM jobs").fetchall()
         selected = []
         for row in rows:
             try:
@@ -196,7 +196,7 @@ class Factory:
             total = c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
             ready = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('ready','scheduled')").fetchone()[0]
             published = c.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('published','published_pending','published_partial')").fetchone()[0]
-        today_count = len(self._today_job_rows())
+        today_count = sum(1 for row in self._today_job_rows() if row.get("video_path") and row.get("status") != "failed")
         return {"service":"running","total_jobs":total,"ready_to_publish":ready,"published":published,
                 "created_today":today_count,"daily_target":self.config["daily_target"],
                 "auto_publish":self.config["auto_publish"],"data_directory":str(self.data)}
@@ -263,7 +263,7 @@ class Factory:
                   "remains unknown. Do not imply that the source proves more than its notes state. "
                   "No copyrighted quotations. "
                   f"Selected format: {fmt}. Topic: {topic}. "
-                  f"Research notes: {evidence or 'No verified research notes were available.'}. "
+                  f"Research notes: {evidence or 'No source notes were available.'}. "
                   f"Source URL: {source or 'Not supplied'}. Return narration only.")
         try:
             r = requests.post(self.config["ollama_url"],json={"model":self.config["ollama_model"],"prompt":prompt,"stream":False},timeout=75)

@@ -3,6 +3,7 @@ import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, textwrap, loggin
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 import feedparser, requests
@@ -122,10 +123,25 @@ class Factory:
     def public_config(self) -> dict:
         return {k:self.config[k] for k in ("daily_target","publish_times","timezone","auto_publish","niches","platforms")}
 
+    @contextmanager
     def db(self):
+        """Yield a SQLite connection and always close it after the transaction.
+
+        sqlite3.Connection's own context manager commits or rolls back but does
+        not close the handle. Explicitly closing here is important on Windows,
+        where an open handle prevents TemporaryDirectory cleanup and can lock
+        the database file during tests and application shutdown.
+        """
         con = sqlite3.connect(self.db_path, timeout=30)
         con.row_factory = sqlite3.Row
-        return con
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
 
     def _init_db(self):
         with self.db() as c:

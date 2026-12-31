@@ -38,7 +38,7 @@ class ReliabilityTests(unittest.TestCase):
         class Response:
             def raise_for_status(self): pass
             def json(self):
-                return {"response": "A concise evidence-led narration with a careful caveat."}
+                return {"response": "A concise evidence-led narration with a careful caveat. It explains the reported result, identifies the limits of the available evidence, and avoids adding unsupported technical claims."}
         with patch("factory.core.requests.post", return_value=Response()) as post:
             result = self.factory._script(
                 "New battery chemistry", "explainer",

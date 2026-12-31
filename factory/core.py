@@ -253,7 +253,7 @@ class Factory:
         return self.trends_cache
 
     def _script(self, topic: str, fmt: str, evidence: str = "", source: str = "") -> str:
-        evidence = re.sub(r"\\s+", " ", evidence or "").strip()[:1200]
+        evidence = " ".join((evidence or "").split())[:1200]
         source = (source or "").strip()[:300]
         prompt = ("Write a factual, engaging 35-45 second vertical video narration. "
                   "Use a truthful hook, clear explanation, concise sentences and a closing question. "

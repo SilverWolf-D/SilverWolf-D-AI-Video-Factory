@@ -9,6 +9,7 @@ import os
 import re
 import sys
 from factory.core import Factory
+from factory.trends import PlatformTrendDiscovery, normalize_tiktok_import
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 factory = Factory()
@@ -100,6 +101,65 @@ def download_video(job_id):
 @app.get("/api/trends")
 def trends():
     return jsonify(factory.trends_cache)
+
+
+def _store_platform_trends(items):
+    if not items:
+        return
+    stamp = datetime.now(timezone.utc).isoformat()
+    with factory.db() as con:
+        con.executemany(
+            """INSERT INTO trends(title,link,summary,source,niche,published,score,seen_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            [(x["title"], x["link"], x["summary"], x["source"], x["niche"],
+              x["published"], x["score"], stamp) for x in items],
+        )
+    merged = {((x.get("platform") or x.get("source") or "") + "|" +
+               (x.get("link") or x.get("title") or "")).casefold(): x
+              for x in factory.trends_cache}
+    for item in items:
+        merged[(item.get("platform", "") + "|" +
+                (item.get("link") or item.get("title") or "")).casefold()] = item
+    factory.trends_cache = sorted(merged.values(),
+                                  key=lambda x: x.get("score", 0), reverse=True)[:100]
+
+
+@app.post("/api/trends/refresh")
+def refresh_platform_trends():
+    data = request.get_json(silent=True) or {}
+    markets = data.get("markets", ["DE", "US", "GB"])
+    if (not isinstance(markets, list) or not markets or len(markets) > 5
+            or any(not isinstance(x, str) or not re.fullmatch(r"[A-Za-z]{2}", x) for x in markets)):
+        return jsonify({"error": "markets must contain 1-5 two-letter country codes."}), 400
+    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not api_key:
+        return jsonify({"error": "Set YOUTUBE_API_KEY in the Windows user environment to enable YouTube discovery. RSS research remains available."}), 400
+
+    def run():
+        discovery = PlatformTrendDiscovery()
+        for market in markets:
+            try:
+                items = discovery.youtube(api_key, market, factory.config.get("niches", []))
+                _store_platform_trends(items)
+            except Exception:
+                logging.exception("Platform trend discovery failed for %s", market)
+    Thread(target=run, daemon=True).start()
+    return jsonify({"accepted": True, "message": "YouTube trend discovery started",
+                    "markets": [x.upper() for x in markets]}), 202
+
+
+@app.post("/api/trends/import")
+def import_tiktok_trends():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected a JSON object with market and items."}), 400
+    try:
+        items = normalize_tiktok_import(data.get("items"), data.get("market", "DE"))
+        _store_platform_trends(items)
+        return jsonify({"imported": len(items), "source": "TikTok Creative Center",
+                        "market": str(data.get("market", "DE")).upper()})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.get("/api/metrics")

@@ -241,6 +241,45 @@ def publish(job_id):
     return jsonify({"accepted": True, "message": "Publishing started"}), 202
 
 
+@app.post("/api/publishing/verify/<platform>")
+def verify_publishing_test(platform):
+    if platform not in {"youtube", "tiktok"}:
+        return jsonify({"error": "Platform must be youtube or tiktok."}), 404
+    data = request.get_json(silent=True) or {}
+    if data.get("confirm_reviewed") is not True:
+        return jsonify({"error": "Review the test post on the platform and send confirm_reviewed=true."}), 400
+    with factory.db() as con:
+        rows = con.execute("SELECT id,published_json FROM jobs WHERE status IN ('published','published_pending','published_partial') ORDER BY id DESC LIMIT 200").fetchall()
+    safe_test_found = False
+    for row in rows:
+        try:
+            result = json.loads(row["published_json"] or "{}").get(platform, {})
+        except (TypeError, ValueError):
+            continue
+        if not result.get("ok"):
+            continue
+        if platform == "youtube" and result.get("privacy_status") in {"private", "unlisted"}:
+            safe_test_found = True
+            break
+        if platform == "tiktok" and result.get("privacy_level") == "SELF_ONLY":
+            safe_test_found = True
+            break
+    if not safe_test_found:
+        return jsonify({"error": "No successful private/unlisted YouTube test or SELF_ONLY TikTok test was found. Publish a test first."}), 409
+    return jsonify(factory.mark_platform_verified(platform))
+
+
+@app.post("/api/publishing/enable-unattended")
+def enable_unattended_publishing():
+    data = request.get_json(silent=True) or {}
+    if data.get("confirm") is not True:
+        return jsonify({"error": "Explicit confirmation is required to enable unattended publishing."}), 400
+    try:
+        return jsonify(factory.approve_unattended_publishing())
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+
+
 @app.post("/api/analytics/refresh")
 def analytics():
     Thread(target=factory.collect_analytics, daemon=True).start()

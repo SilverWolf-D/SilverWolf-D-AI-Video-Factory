@@ -149,10 +149,12 @@ class Factory:
         safety = candidate.get("publishing_safety", {})
         enabled = [name for name, cfg in candidate.get("platforms", {}).items() if cfg.get("enabled")]
         verified = set(safety.get("verified_platforms", []))
+        missing = sorted(set(enabled) - verified)
+        if safety.get("unattended_approved") and missing:
+            raise ValueError("Every enabled platform must be verified before publishing can be enabled: " + ", ".join(missing))
         if candidate.get("auto_publish"):
             if not safety.get("unattended_approved"):
                 raise ValueError("Unattended publishing is locked. Complete a safe test upload, review it, and approve unattended publishing first.")
-            missing = sorted(set(enabled) - verified)
             if not enabled or missing:
                 raise ValueError("Every enabled platform must have a reviewed test upload before unattended publishing can be enabled: " + ", ".join(missing or ["enable a platform"]))
         if not safety.get("unattended_approved"):

@@ -100,7 +100,21 @@ def download_video(job_id):
 
 @app.get("/api/trends")
 def trends():
-    return jsonify(factory.trends_cache)
+    # Read the persisted feed so user-imported TikTok candidates survive later
+    # RSS refreshes and application restarts.
+    with factory.db() as con:
+        rows = con.execute(
+            """SELECT title,link,summary,source,niche,published,score
+               FROM trends ORDER BY id DESC LIMIT 500"""
+        ).fetchall()
+    latest = {}
+    for row in rows:
+        item = dict(row)
+        key = (item.get("link") or item.get("title") or "").casefold()
+        if key and key not in latest:
+            latest[key] = item
+    return jsonify(sorted(latest.values(),
+                          key=lambda x: x.get("score") or 0, reverse=True)[:100])
 
 
 def _store_platform_trends(items):
@@ -114,12 +128,10 @@ def _store_platform_trends(items):
             [(x["title"], x["link"], x["summary"], x["source"], x["niche"],
               x["published"], x["score"], stamp) for x in items],
         )
-    merged = {((x.get("platform") or x.get("source") or "") + "|" +
-               (x.get("link") or x.get("title") or "")).casefold(): x
+    merged = {(x.get("link") or x.get("title") or "").casefold(): x
               for x in factory.trends_cache}
     for item in items:
-        merged[(item.get("platform", "") + "|" +
-                (item.get("link") or item.get("title") or "")).casefold()] = item
+        merged[(item.get("link") or item.get("title") or "").casefold()] = item
     factory.trends_cache = sorted(merged.values(),
                                   key=lambda x: x.get("score", 0), reverse=True)[:100]
 

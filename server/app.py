@@ -124,26 +124,30 @@ def _store_platform_trends(items):
                                   key=lambda x: x.get("score", 0), reverse=True)[:100]
 
 
+def _discover_platform_trends(markets):
+    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not api_key:
+        return
+    discovery = PlatformTrendDiscovery()
+    for market in markets:
+        try:
+            items = discovery.youtube(api_key, market, factory.config.get("niches", []))
+            _store_platform_trends(items)
+        except Exception:
+            logging.exception("Platform trend discovery failed for %s", market)
+
+
 @app.post("/api/trends/refresh")
 def refresh_platform_trends():
     data = request.get_json(silent=True) or {}
-    markets = data.get("markets", ["DE", "US", "GB"])
+    markets = data.get("markets", ["DE"])
     if (not isinstance(markets, list) or not markets or len(markets) > 5
             or any(not isinstance(x, str) or not re.fullmatch(r"[A-Za-z]{2}", x) for x in markets)):
         return jsonify({"error": "markets must contain 1-5 two-letter country codes."}), 400
-    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
-    if not api_key:
+    if not os.getenv("YOUTUBE_API_KEY", "").strip():
         return jsonify({"error": "Set YOUTUBE_API_KEY in the Windows user environment to enable YouTube discovery. RSS research remains available."}), 400
-
-    def run():
-        discovery = PlatformTrendDiscovery()
-        for market in markets:
-            try:
-                items = discovery.youtube(api_key, market, factory.config.get("niches", []))
-                _store_platform_trends(items)
-            except Exception:
-                logging.exception("Platform trend discovery failed for %s", market)
-    Thread(target=run, daemon=True).start()
+    Thread(target=_discover_platform_trends,
+           args=([x.upper() for x in markets],), daemon=True).start()
     return jsonify({"accepted": True, "message": "YouTube trend discovery started",
                     "markets": [x.upper() for x in markets]}), 202
 
@@ -230,6 +234,13 @@ def scheduled_cycle():
         if factory.status().get("created_today", 0) >= int(factory.config.get("daily_target", 3)):
             return
         factory.research()
+        # A low-quota daily YouTube niche scan supplements RSS when the user
+        # has configured a key. TikTok data remains user-reviewed/imported.
+        trend_markets = [x.strip().upper() for x in
+                         os.getenv("FACTORY_TREND_MARKETS", "DE").split(",")
+                         if re.fullmatch(r"[A-Za-z]{2}", x.strip())][:5]
+        if trend_markets and os.getenv("YOUTUBE_API_KEY", "").strip():
+            _discover_platform_trends(trend_markets)
         job = factory.create_video()
         enabled = any(p.get("enabled") for p in factory.config.get("platforms", {}).values())
         if job.get("status") == "ready" and factory.config.get("auto_publish") and enabled:

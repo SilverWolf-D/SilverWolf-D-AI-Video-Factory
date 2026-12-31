@@ -6,10 +6,10 @@ A local-first Windows application for researching multiple niches, producing ver
 
 - **Research:** aggregates configurable RSS feeds across science, technology, history, psychology, business, nature, space and engineering; deduplicates stories and scores freshness.
 - **AI:** optional local Ollama model writes scripts and chooses among fact cards, myth-vs-fact, numbered list, mini-story, quiz and explainer formats. If Ollama is unavailable, an offline script and format fallback is used.
-- **Video:** renders original 9:16 1080x1920 MP4 videos with Pillow and the FFmpeg binary supplied by imageio-ffmpeg. Optional local Piper adds narration. Without Piper, videos are text-led and silent.
+- **Video:** renders original 9:16 1080x1920 MP4 videos with distinct visual treatments for fact cards, myth-vs-fact, numbered lists, mini-stories, quizzes and explainers. Optional local Piper adds narration. Without Piper, videos are text-led and silent. Scripts receive the RSS story summary and source URL as constrained research notes; this is not independent fact-checking.
 - **Scheduling:** three default local-time production slots: 09:00, 14:00 and 19:00. Change them in the dashboard.
 - **Publishing:** YouTube Data API OAuth upload and TikTok Content Posting API Direct Post adapter.
-- **Analytics:** stores available views, likes, comments and shares in a local SQLite database.
+- **Analytics:** stores available views, likes, comments and shares in a local SQLite database. Generated MP4 files can be downloaded from the dashboard.
 - **Windows:** Tkinter desktop launcher and GitHub Actions Windows build.
 - **Android:** companion WebView dashboard; it is not a full on-device video editor.
 
@@ -58,7 +58,7 @@ The adapter queries creator privacy options before upload. Never commit tokens o
 3. Enable **Automatically publish generated videos** and the platform toggles.
 4. Keep the Windows PC/server awake at the three configured schedule times.
 
-If no platform is enabled and authorized, generated videos remain local; the app does not claim that a post succeeded. If one platform succeeds and another fails, the successful post is preserved and the dashboard offers a retry for the failed platform without uploading the successful post again.
+If no platform is enabled and authorized, generated videos remain local and can be downloaded from the dashboard; the app does not claim that a post succeeded. If one platform succeeds and another fails, the successful post is preserved and the dashboard offers a retry for the failed platform without uploading the successful post again.
 
 ## Analytics and privacy
 

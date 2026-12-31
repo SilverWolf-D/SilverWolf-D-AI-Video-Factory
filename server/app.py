@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, send_file
 from pathlib import Path
 from datetime import datetime, timezone
 from threading import Thread
@@ -78,6 +78,23 @@ def status():
 @app.get("/api/jobs")
 def jobs():
     return jsonify(factory.jobs())
+
+@app.get("/api/videos/<int:job_id>")
+def download_video(job_id):
+    with factory.db() as con:
+        row = con.execute(
+            "SELECT video_path,title FROM jobs WHERE id=?", (job_id,)
+        ).fetchone()
+    if not row or not row["video_path"]:
+        return jsonify({"error": "Video not found."}), 404
+    video_path = Path(row["video_path"]).resolve()
+    output_root = factory.output.resolve()
+    if not video_path.is_relative_to(output_root) or not video_path.is_file():
+        return jsonify({"error": "Video file is unavailable."}), 404
+    return send_file(
+        video_path, mimetype="video/mp4", as_attachment=True,
+        download_name=video_path.name, conditional=True,
+    )
 
 
 @app.get("/api/trends")

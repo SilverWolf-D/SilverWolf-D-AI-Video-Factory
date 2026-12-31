@@ -141,9 +141,15 @@ def _discover_platform_trends(markets):
     if not api_key:
         return
     discovery = PlatformTrendDiscovery()
+    niches = [str(x) for x in factory.config.get("niches", []) if str(x).strip()]
+    if niches:
+        # Rotate the three-query quota window daily so the first configured
+        # niches do not permanently starve the rest of the niche list.
+        offset = (datetime.now(timezone.utc).date().toordinal() * 3) % len(niches)
+        niches = niches[offset:] + niches[:offset]
     for market in markets:
         try:
-            items = discovery.youtube(api_key, market, factory.config.get("niches", []))
+            items = discovery.youtube(api_key, market, niches)
             _store_platform_trends(items)
         except Exception:
             logging.exception("Platform trend discovery failed for %s", market)

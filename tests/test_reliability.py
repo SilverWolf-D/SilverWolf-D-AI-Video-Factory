@@ -34,6 +34,15 @@ class ReliabilityTests(unittest.TestCase):
         self.assertGreater(get.call_count, 0)
         self.assertEqual(get.call_args.kwargs["timeout"], (5, 15))
 
+    def test_failed_render_does_not_consume_daily_video_target(self):
+        with self.factory.db() as con:
+            con.execute(
+                """INSERT INTO jobs(topic,status,created_at,video_path)
+                   VALUES(?,?,?,?)""",
+                ("failed topic", "failed", "2026-12-31T12:00:00+00:00", ""),
+            )
+        self.assertEqual(self.factory.status()["created_today"], 0)
+
     def test_script_prompt_uses_research_notes_and_source(self):
         class Response:
             def raise_for_status(self): pass

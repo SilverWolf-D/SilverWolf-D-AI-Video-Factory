@@ -59,11 +59,14 @@ class Publisher:
     def youtube_upload(self, job: dict) -> dict:
         service, media_cls = self.youtube_service()
         platform = self.cfg["platforms"]["youtube"]
+        safety = self.cfg.get("publishing_safety", {})
+        privacy = "private" if safety.get("test_mode", True) else platform.get("privacy", "private")
         body = {"snippet":{"title":job["title"][:100],"description":job["description"][:5000],"categoryId":"27"},
-                "status":{"privacyStatus":platform.get("privacy","public"),"selfDeclaredMadeForKids":False}}
+                "status":{"privacyStatus":privacy,"selfDeclaredMadeForKids":False}}
         media = media_cls(job["video_path"],mimetype="video/mp4",chunksize=8*1024*1024,resumable=True)
         response = service.videos().insert(part="snippet,status",body=body,media_body=media).execute()
-        return {"ok":True,"video_id":response["id"],"url":"https://youtube.com/shorts/"+response["id"]}
+        return {"ok":True,"video_id":response["id"],"url":"https://youtube.com/shorts/"+response["id"],
+                "privacy_status":(response.get("status") or {}).get("privacyStatus", privacy)}
 
     def tiktok_upload(self, job: dict) -> dict:
         token = os.getenv("TIKTOK_ACCESS_TOKEN","").strip()
@@ -74,7 +77,8 @@ class Publisher:
         creator.raise_for_status()
         info = creator.json().get("data",{})
         options = info.get("privacy_level_options",[])
-        desired = self.cfg["platforms"]["tiktok"].get("privacy","PUBLIC_TO_EVERYONE")
+        safety = self.cfg.get("publishing_safety", {})
+        desired = "SELF_ONLY" if safety.get("test_mode", True) else self.cfg["platforms"]["tiktok"].get("privacy", "SELF_ONLY")
         if desired not in options:
             raise RuntimeError("Configured TikTok privacy level is not allowed by this creator account. Choose one of: " + ", ".join(options))
         privacy = desired
@@ -119,9 +123,11 @@ class Publisher:
                 post_ids = status_data.get("publicaly_available_post_id",[])
                 post_id = str(post_ids[0]) if post_ids else publish_id
                 url = ("https://www.tiktok.com/@"+info.get("creator_username","user")+"/video/"+post_id) if post_ids else ""
-                return {"ok":True,"video_id":post_id,"publish_id":publish_id,"url":url,"status":state}
+                return {"ok":True,"video_id":post_id,"publish_id":publish_id,"url":url,"status":state,
+                        "privacy_level":privacy}
         return {"ok":True,"video_id":publish_id,"publish_id":publish_id,"url":"",
-                "status":status_data.get("status","PROCESSING_UPLOAD"),"note":"TikTok accepted the upload; processing/moderation is still pending."}
+                "status":status_data.get("status","PROCESSING_UPLOAD"),"privacy_level":privacy,
+                "note":"TikTok accepted the upload; processing/moderation is still pending."}
 
     def fetch_metrics(self, platform: str, video_id: str) -> dict | None:
         if platform == "youtube":

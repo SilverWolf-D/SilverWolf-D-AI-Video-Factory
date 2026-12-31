@@ -7,7 +7,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# No concurrency cancellation: every push/PR run remains independently queued.
+# Keep the newest validation for each branch/PR; avoid stale queued builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   tests:
     runs-on: ubuntu-latest

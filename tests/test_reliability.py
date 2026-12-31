@@ -15,6 +15,25 @@ class ReliabilityTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_recent_trends_are_restored_after_restart(self):
+        with self.factory.db() as con:
+            con.execute(
+                """INSERT INTO trends(title,link,summary,source,niche,published,score,seen_at)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                ("Persistent trend", "https://example.test/story", "summary",
+                 "https://example.test/rss", "technology", "", 2.5,
+                 "2026-12-31T12:00:00+00:00"),
+            )
+        restarted = Factory(self.tmp.name)
+        self.assertEqual(restarted.trends_cache[0]["title"], "Persistent trend")
+
+    def test_rss_fetch_uses_a_bounded_timeout_and_survives_source_failure(self):
+        with patch("factory.core.requests.get", side_effect=TimeoutError("feed timeout")) as get:
+            result = self.factory.research()
+        self.assertEqual(result, [])
+        self.assertGreater(get.call_count, 0)
+        self.assertEqual(get.call_args.kwargs["timeout"], (5, 15))
+
     def test_invalid_schedule_is_rejected_without_mutating_config(self):
         before = list(self.factory.config["publish_times"])
         with self.assertRaises(ValueError):

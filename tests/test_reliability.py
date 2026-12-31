@@ -34,6 +34,23 @@ class ReliabilityTests(unittest.TestCase):
         self.assertGreater(get.call_count, 0)
         self.assertEqual(get.call_args.kwargs["timeout"], (5, 15))
 
+    def test_script_prompt_uses_research_notes_and_source(self):
+        class Response:
+            def raise_for_status(self): pass
+            def json(self):
+                return {"response": "A concise evidence-led narration with a careful caveat."}
+        with patch("factory.core.requests.post", return_value=Response()) as post:
+            result = self.factory._script(
+                "New battery chemistry", "explainer",
+                evidence="A university lab reported a prototype cell with a measured result.",
+                source="https://example.test/research",
+            )
+        prompt = post.call_args.kwargs["json"]["prompt"]
+        self.assertIn("A university lab reported a prototype cell", prompt)
+        self.assertIn("https://example.test/research", prompt)
+        self.assertIn("Do not invent dates", prompt)
+        self.assertIn("careful caveat", result)
+
     def test_invalid_schedule_is_rejected_without_mutating_config(self):
         before = list(self.factory.config["publish_times"])
         with self.assertRaises(ValueError):

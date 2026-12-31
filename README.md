@@ -92,6 +92,12 @@ If no platform is enabled and authorized, generated videos remain local and can 
 
 ## Analytics and privacy
 
+### Safe publishing gate
+
+New installs and upgraded existing installs start with automatic publishing disabled and test mode enabled. YouTube test uploads are forced to **private**; TikTok test uploads are forced to **SELF_ONLY**. The first upload on each platform must be opened and reviewed manually. In the dashboard's Safe publishing verification section, confirm each reviewed test. Only after every enabled platform is verified can you explicitly approve unattended publishing. That approval disables test mode and unlocks the configured privacy settings; it does not automatically make content public. Keep YouTube privacy at private/unlisted and TikTok at SELF_ONLY until you deliberately change those settings after reviewing the workflow.
+
+The app preserves successful platform uploads on retries. Do not retry a job after an ambiguous network failure until you have checked the destination account for the post; a remote platform may have accepted an upload even if the client did not receive its response.
+
 The scheduler refreshes analytics twice per day. Changing publishing times or timezone in the dashboard now reloads the running schedule. YouTube uses Data API statistics. TikTok metrics require the appropriate user scope and a valid token. All job history and analytics are stored in local SQLite. Keep `youtube-client.json`, OAuth token files, API tokens and `.env` out of Git.
 
 ## Android companion and optional Termux host

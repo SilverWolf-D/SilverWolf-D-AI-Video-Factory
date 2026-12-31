@@ -15,7 +15,8 @@ DEFAULT_CONFIG = {
     "daily_target": 3,
     "publish_times": ["09:00", "14:00", "19:00"],
     "timezone": "Europe/Berlin",
-    "auto_publish": True,
+    "auto_publish": False,
+    "publishing_safety": {"test_mode": True, "unattended_approved": False, "verified_platforms": []},
     "niches": ["technology", "science", "history", "psychology", "business", "nature", "space", "engineering", "curious facts"],
     "rss_feeds": [
         {"url":"https://www.sciencedaily.com/rss/top/science.xml","niche":"science"},
@@ -31,8 +32,8 @@ DEFAULT_CONFIG = {
     "piper_model": "",
     "render": {"width":1080,"height":1920,"fps":30,"duration_seconds":45},
     "platforms": {
-        "youtube":{"enabled":False,"privacy":"public","client_secrets":"youtube-client.json"},
-        "tiktok":{"enabled":False,"privacy":"PUBLIC_TO_EVERYONE"}
+        "youtube":{"enabled":False,"privacy":"private","client_secrets":"youtube-client.json"},
+        "tiktok":{"enabled":False,"privacy":"SELF_ONLY"}
     }
 }
 FORMATS = ["fact_cards", "myth_vs_fact", "numbered_list", "mini_story", "quiz", "explainer"]
@@ -72,7 +73,19 @@ class Factory:
         self.config_path = self.data / "config.json"
         if not self.config_path.exists():
             self.config_path.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        raw_config = {}
+        try:
+            raw_config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
         self.config = load_config(self.config_path)
+        # One-time migration: older builds defaulted to public/automatic publishing.
+        if "publishing_safety" not in raw_config:
+            self.config["auto_publish"] = False
+            self.config["publishing_safety"] = {"test_mode": True, "unattended_approved": False, "verified_platforms": []}
+            self.config.setdefault("platforms", {}).setdefault("youtube", {})["privacy"] = "private"
+            self.config.setdefault("platforms", {}).setdefault("tiktok", {})["privacy"] = "SELF_ONLY"
+            self._write_config()
         self.db_path = self.data / "factory.sqlite3"
         self.trends_cache: list[dict] = []
         self._init_db()
@@ -132,14 +145,54 @@ class Factory:
                     "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"
                 }:
                     raise ValueError("Unsupported TikTok privacy setting.")
-        self.config = deep_merge(self.config, clean)
+        candidate = deep_merge(self.config, clean)
+        safety = candidate.get("publishing_safety", {})
+        enabled = [name for name, cfg in candidate.get("platforms", {}).items() if cfg.get("enabled")]
+        verified = set(safety.get("verified_platforms", []))
+        if candidate.get("auto_publish"):
+            if not safety.get("unattended_approved"):
+                raise ValueError("Unattended publishing is locked. Complete a safe test upload, review it, and approve unattended publishing first.")
+            missing = sorted(set(enabled) - verified)
+            if not enabled or missing:
+                raise ValueError("Every enabled platform must have a reviewed test upload before unattended publishing can be enabled: " + ", ".join(missing or ["enable a platform"]))
+        if not safety.get("unattended_approved"):
+            yt_privacy = candidate.get("platforms", {}).get("youtube", {}).get("privacy", "private")
+            tt_privacy = candidate.get("platforms", {}).get("tiktok", {}).get("privacy", "SELF_ONLY")
+            if yt_privacy not in {"private", "unlisted"} or tt_privacy != "SELF_ONLY":
+                raise ValueError("Public publishing is locked until a reviewed test upload is verified and unattended publishing is approved.")
+        self.config = candidate
+        self._write_config()
+        return self.public_config()
+
+    def _write_config(self) -> None:
         temp_path = self.config_path.with_suffix(".json.tmp")
         temp_path.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
         temp_path.replace(self.config_path)
+
+    def mark_platform_verified(self, platform: str) -> dict:
+        if platform not in {"youtube", "tiktok"}:
+            raise ValueError("Platform must be youtube or tiktok.")
+        safety = self.config.setdefault("publishing_safety", {"test_mode": True, "unattended_approved": False, "verified_platforms": []})
+        safety["verified_platforms"] = sorted(set(safety.get("verified_platforms", [])) | {platform})
+        self._write_config()
+        return self.public_config()
+
+    def approve_unattended_publishing(self) -> dict:
+        enabled = [name for name, cfg in self.config.get("platforms", {}).items() if cfg.get("enabled")]
+        if not enabled:
+            raise ValueError("Enable at least one platform before approving unattended publishing.")
+        verified = set(self.config.get("publishing_safety", {}).get("verified_platforms", []))
+        missing = sorted(set(enabled) - verified)
+        if missing:
+            raise ValueError("Review and verify a safe test upload for: " + ", ".join(missing))
+        self.config["publishing_safety"]["unattended_approved"] = True
+        self.config["publishing_safety"]["test_mode"] = False
+        self.config["auto_publish"] = True
+        self._write_config()
         return self.public_config()
 
     def public_config(self) -> dict:
-        return {k:self.config[k] for k in ("daily_target","publish_times","timezone","auto_publish","niches","platforms")}
+        return {k:self.config[k] for k in ("daily_target","publish_times","timezone","auto_publish","niches","platforms","publishing_safety")}
 
     @contextmanager
     def db(self):

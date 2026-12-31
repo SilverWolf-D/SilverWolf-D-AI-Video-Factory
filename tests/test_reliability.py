@@ -5,6 +5,7 @@ from unittest.mock import patch
 from factory.core import Factory
 from factory.publishers import Publisher
 import json
+from datetime import datetime, timezone
 
 
 class ReliabilityTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class ReliabilityTests(unittest.TestCase):
             con.execute(
                 """INSERT INTO jobs(topic,status,created_at,video_path)
                    VALUES(?,?,?,?)""",
-                ("failed topic", "failed", "2026-12-31T12:00:00+00:00", ""),
+                ("failed topic", "failed", datetime.now(timezone.utc).isoformat(), ""),
             )
         self.assertEqual(self.factory.status()["created_today"], 0)
 

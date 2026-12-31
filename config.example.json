@@ -6,7 +6,12 @@
     "19:00"
   ],
   "timezone": "Europe/Berlin",
-  "auto_publish": true,
+  "auto_publish": false,
+  "publishing_safety": {
+    "test_mode": true,
+    "unattended_approved": false,
+    "verified_platforms": []
+  },
   "niches": [
     "technology",
     "science",
@@ -22,12 +27,12 @@
   "platforms": {
     "youtube": {
       "enabled": false,
-      "privacy": "public",
+      "privacy": "private",
       "client_secrets": "youtube-client.json"
     },
     "tiktok": {
       "enabled": false,
-      "privacy": "PUBLIC_TO_EVERYONE"
+      "privacy": "SELF_ONLY"
     }
   },
   "render": {

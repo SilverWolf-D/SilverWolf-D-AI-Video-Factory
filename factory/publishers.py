@@ -8,6 +8,42 @@ class Publisher:
         self.f = factory
         self.cfg = factory.config
 
+    def _mark_attempt_started(self, job: dict, platform: str) -> None:
+        # Persist before making the remote request. If the process crashes after
+        # the platform accepts the upload but before we receive its response,
+        # the next run sees this marker and will not blindly create a duplicate.
+        job_id = job.get("id")
+        if not job_id:
+            return
+        with self.f.db() as con:
+            row = con.execute("SELECT published_json FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                return
+            try:
+                attempts = json.loads(row["published_json"] or "{}")
+            except (TypeError, ValueError):
+                attempts = {}
+            attempts[platform] = {
+                "ok": False, "uncertain": True, "attempt_state": "in_progress",
+                "error": "Upload attempt started; outcome must be checked on the platform before retrying."
+            }
+            con.execute("UPDATE jobs SET published_json=? WHERE id=?", (json.dumps(attempts), job_id))
+
+    def _publish_one(self, job: dict, platform: str, previous: dict) -> dict:
+        existing = previous.get(platform, {})
+        if existing.get("ok") or existing.get("uncertain") or existing.get("attempt_state") == "in_progress":
+            return existing
+        self._mark_attempt_started(job, platform)
+        try:
+            result = self.youtube_upload(job) if platform == "youtube" else self.tiktok_upload(job)
+            if not result.get("ok"):
+                result["uncertain"] = True
+                result["error"] = result.get("error") or "Platform response was not a confirmed success; inspect the account before retrying."
+            return result
+        except Exception as exc:
+            return {"ok": False, "uncertain": True,
+                    "error": str(exc) + " (Check the destination account before retrying; the platform may have accepted the upload.)"}
+
     def publish_all(self, job: dict) -> dict:
         result = {}
         platforms = self.cfg.get("platforms", {})
@@ -15,20 +51,9 @@ class Publisher:
             previous = json.loads(job.get("published_json") or "{}")
         except (TypeError, ValueError):
             previous = {}
-        # A successful platform upload is immutable for this job. On retry,
-        # preserve it and only call platforms that failed or were not attempted.
-        if platforms.get("youtube", {}).get("enabled"):
-            if previous.get("youtube", {}).get("ok"):
-                result["youtube"] = previous["youtube"]
-            else:
-                try: result["youtube"] = self.youtube_upload(job)
-                except Exception as exc: result["youtube"] = {"ok": False, "error": str(exc)}
-        if platforms.get("tiktok", {}).get("enabled"):
-            if previous.get("tiktok", {}).get("ok"):
-                result["tiktok"] = previous["tiktok"]
-            else:
-                try: result["tiktok"] = self.tiktok_upload(job)
-                except Exception as exc: result["tiktok"] = {"ok": False, "error": str(exc)}
+        for name in ("youtube", "tiktok"):
+            if platforms.get(name, {}).get("enabled"):
+                result[name] = self._publish_one(job, name, previous)
         if not result:
             result["setup"] = {"ok": False, "error": "Enable and authorize at least one platform in Settings."}
         return result
@@ -59,11 +84,14 @@ class Publisher:
     def youtube_upload(self, job: dict) -> dict:
         service, media_cls = self.youtube_service()
         platform = self.cfg["platforms"]["youtube"]
+        safety = self.cfg.get("publishing_safety", {})
+        privacy = "private" if safety.get("test_mode", True) else platform.get("privacy", "private")
         body = {"snippet":{"title":job["title"][:100],"description":job["description"][:5000],"categoryId":"27"},
-                "status":{"privacyStatus":platform.get("privacy","public"),"selfDeclaredMadeForKids":False}}
+                "status":{"privacyStatus":privacy,"selfDeclaredMadeForKids":False}}
         media = media_cls(job["video_path"],mimetype="video/mp4",chunksize=8*1024*1024,resumable=True)
         response = service.videos().insert(part="snippet,status",body=body,media_body=media).execute()
-        return {"ok":True,"video_id":response["id"],"url":"https://youtube.com/shorts/"+response["id"]}
+        return {"ok":True,"video_id":response["id"],"url":"https://youtube.com/shorts/"+response["id"],
+                "privacy_status":(response.get("status") or {}).get("privacyStatus", privacy)}
 
     def tiktok_upload(self, job: dict) -> dict:
         token = os.getenv("TIKTOK_ACCESS_TOKEN","").strip()
@@ -74,7 +102,8 @@ class Publisher:
         creator.raise_for_status()
         info = creator.json().get("data",{})
         options = info.get("privacy_level_options",[])
-        desired = self.cfg["platforms"]["tiktok"].get("privacy","PUBLIC_TO_EVERYONE")
+        safety = self.cfg.get("publishing_safety", {})
+        desired = "SELF_ONLY" if safety.get("test_mode", True) else self.cfg["platforms"]["tiktok"].get("privacy", "SELF_ONLY")
         if desired not in options:
             raise RuntimeError("Configured TikTok privacy level is not allowed by this creator account. Choose one of: " + ", ".join(options))
         privacy = desired
@@ -119,9 +148,11 @@ class Publisher:
                 post_ids = status_data.get("publicaly_available_post_id",[])
                 post_id = str(post_ids[0]) if post_ids else publish_id
                 url = ("https://www.tiktok.com/@"+info.get("creator_username","user")+"/video/"+post_id) if post_ids else ""
-                return {"ok":True,"video_id":post_id,"publish_id":publish_id,"url":url,"status":state}
+                return {"ok":True,"video_id":post_id,"publish_id":publish_id,"url":url,"status":state,
+                        "privacy_level":privacy}
         return {"ok":True,"video_id":publish_id,"publish_id":publish_id,"url":"",
-                "status":status_data.get("status","PROCESSING_UPLOAD"),"note":"TikTok accepted the upload; processing/moderation is still pending."}
+                "status":status_data.get("status","PROCESSING_UPLOAD"),"privacy_level":privacy,
+                "note":"TikTok accepted the upload; processing/moderation is still pending."}
 
     def fetch_metrics(self, platform: str, video_id: str) -> dict | None:
         if platform == "youtube":

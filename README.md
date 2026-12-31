@@ -4,7 +4,7 @@ A local-first Windows application for researching multiple niches, producing ver
 
 ## Features
 
-- **Research:** aggregates configurable RSS feeds across science, technology, history, psychology, business, nature, space and engineering; deduplicates stories and scores freshness.
+- **Research:** combines configurable RSS research with optional YouTube Data API discovery by niche and country. Platform candidates carry source and market labels and receive a transparent 0-100 opportunity score using freshness, available view velocity, engagement, niche context and source type.
 - **AI:** optional local Ollama model writes scripts and chooses among fact cards, myth-vs-fact, numbered list, mini-story, quiz and explainer formats. If Ollama is unavailable, an offline script and format fallback is used.
 - **Video:** renders original 9:16 1080x1920 MP4 videos with distinct visual treatments for fact cards, myth-vs-fact, numbered lists, mini-stories, quizzes and explainers. Optional local Piper adds narration. Without Piper, videos are text-led and silent. Scripts receive the RSS story summary and source URL as constrained research notes; this is not independent fact-checking.
 - **Scheduling:** three default local-time production slots: 09:00, 14:00 and 19:00. Change them in the dashboard.
@@ -13,7 +13,7 @@ A local-first Windows application for researching multiple niches, producing ver
 - **Windows:** Tkinter desktop launcher and GitHub Actions Windows build.
 - **Android:** companion WebView dashboard; it is not a full on-device video editor.
 
-**Honest limitations:** the trend source is RSS, not private TikTok trend scraping. The renderer makes text-led motion-card videos, not synthetic cinematic footage. Ollama and Piper are optional local tools; no paid AI subscription is required. Platform developer credentials and approvals are still required for publishing.
+**Honest limitations:** YouTube discovery requires your own Data API key and quota; it samples recent niche videos and does not reproduce private YouTube Studio audience Trends data. TikTok trends are imported from the public Creative Center after review; the app does not scrape TikTok or assume Research API access. The renderer makes text-led motion-card videos, not synthetic cinematic footage. Ollama and Piper are optional local tools; no paid AI subscription is required. Platform developer credentials and approvals are still required for publishing.
 
 ## Windows app
 
@@ -50,6 +50,36 @@ Uploads use YouTube Data API `videos.insert`. Google developer credentials and A
 4. Enable TikTok in the dashboard and select a privacy level allowed by the creator account.
 
 The adapter queries creator privacy options before upload. Never commit tokens or OAuth files. Restart the app after changing environment variables. TikTok approval is controlled by TikTok, not by this project.
+
+## Platform trend discovery
+
+The app keeps RSS research available without credentials. For optional YouTube discovery, enable YouTube Data API v3 in your Google Cloud project, create a restricted API key, then set it in the Windows user environment (never commit it):
+
+```powershell
+[Environment]::SetEnvironmentVariable("YOUTUBE_API_KEY", "YOUR_KEY", "User")
+```
+
+Restart the app, then request a scan of selected markets (ISO country codes):
+
+```powershell
+$body = @{ markets = @("DE", "US", "GB") } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/trends/refresh" -ContentType "application/json" -Body $body
+```
+
+The current discovery pass samples up to three configured niches per market, finds recent videos, and enriches them with public view/like/comment counts. It is intentionally quota-bounded and is not equivalent to YouTube Studio's private audience-specific Trends tab or content-gap data. The score is a prioritisation heuristic, not a prediction of views.
+
+For TikTok, open the [TikTok Creative Center Trends page](https://ads.tiktok.com/creative/creativeCenter/trends?region=DE), review the market and time range, and import the hashtag rows you want the factory to consider. Example local API payload:
+
+```json
+{
+  "market": "DE",
+  "items": [
+    {"hashtag": "engineering", "posts": 1200, "views": 90000, "niche": "engineering"}
+  ]
+}
+```
+
+Send it to `POST /api/trends/import` as JSON. Imports are labelled as Creative Center data and retain their market; they are not silently represented as an official TikTok API feed. View candidates at `GET /api/trends`. All endpoints use the same local/remote API security rules as the rest of the dashboard.
 
 ## Unattended mode
 

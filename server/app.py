@@ -9,6 +9,7 @@ import os
 import re
 import sys
 from factory.core import Factory
+from factory.trends import PlatformTrendDiscovery, normalize_tiktok_import
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 factory = Factory()
@@ -99,7 +100,88 @@ def download_video(job_id):
 
 @app.get("/api/trends")
 def trends():
-    return jsonify(factory.trends_cache)
+    # Read the persisted feed so user-imported TikTok candidates survive later
+    # RSS refreshes and application restarts.
+    with factory.db() as con:
+        rows = con.execute(
+            """SELECT title,link,summary,source,niche,published,score
+               FROM trends ORDER BY id DESC LIMIT 500"""
+        ).fetchall()
+    latest = {}
+    for row in rows:
+        item = dict(row)
+        key = (item.get("link") or item.get("title") or "").casefold()
+        if key and key not in latest:
+            latest[key] = item
+    return jsonify(sorted(latest.values(),
+                          key=lambda x: x.get("score") or 0, reverse=True)[:100])
+
+
+def _store_platform_trends(items):
+    if not items:
+        return
+    stamp = datetime.now(timezone.utc).isoformat()
+    with factory.db() as con:
+        con.executemany(
+            """INSERT INTO trends(title,link,summary,source,niche,published,score,seen_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            [(x["title"], x["link"], x["summary"], x["source"], x["niche"],
+              x["published"], x["score"], stamp) for x in items],
+        )
+    merged = {(x.get("link") or x.get("title") or "").casefold(): x
+              for x in factory.trends_cache}
+    for item in items:
+        merged[(item.get("link") or item.get("title") or "").casefold()] = item
+    factory.trends_cache = sorted(merged.values(),
+                                  key=lambda x: x.get("score", 0), reverse=True)[:100]
+
+
+def _discover_platform_trends(markets):
+    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not api_key:
+        return
+    discovery = PlatformTrendDiscovery()
+    niches = [str(x) for x in factory.config.get("niches", []) if str(x).strip()]
+    if niches:
+        # Rotate the three-query quota window daily so the first configured
+        # niches do not permanently starve the rest of the niche list.
+        offset = (datetime.now(timezone.utc).date().toordinal() * 3) % len(niches)
+        niches = niches[offset:] + niches[:offset]
+    for market in markets:
+        try:
+            items = discovery.youtube(api_key, market, niches)
+            _store_platform_trends(items)
+        except Exception:
+            logging.exception("Platform trend discovery failed for %s", market)
+
+
+@app.post("/api/trends/refresh")
+def refresh_platform_trends():
+    data = request.get_json(silent=True) or {}
+    markets = data.get("markets", ["DE"])
+    if (not isinstance(markets, list) or not markets or len(markets) > 5
+            or any(not isinstance(x, str) or not re.fullmatch(r"[A-Za-z]{2}", x) for x in markets)):
+        return jsonify({"error": "markets must contain 1-5 two-letter country codes."}), 400
+    if not os.getenv("YOUTUBE_API_KEY", "").strip():
+        return jsonify({"error": "Set YOUTUBE_API_KEY in the Windows user environment to enable YouTube discovery. RSS research remains available."}), 400
+    Thread(target=_discover_platform_trends,
+           args=([x.upper() for x in markets],), daemon=True).start()
+    return jsonify({"accepted": True, "message": "YouTube trend discovery started",
+                    "markets": [x.upper() for x in markets]}), 202
+
+
+@app.post("/api/trends/import")
+def import_tiktok_trends():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected a JSON object with market and items."}), 400
+    try:
+        items = normalize_tiktok_import(data.get("items"), data.get("market", "DE"))
+        _store_platform_trends(items)
+        return jsonify({"imported": len(items), "source": "TikTok Creative Center",
+                        "market": str(data.get("market", "DE")).upper()})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.get("/api/metrics")
@@ -170,6 +252,13 @@ def scheduled_cycle():
         if factory.status().get("created_today", 0) >= int(factory.config.get("daily_target", 3)):
             return
         factory.research()
+        # A low-quota daily YouTube niche scan supplements RSS when the user
+        # has configured a key. TikTok data remains user-reviewed/imported.
+        trend_markets = [x.strip().upper() for x in
+                         os.getenv("FACTORY_TREND_MARKETS", "DE").split(",")
+                         if re.fullmatch(r"[A-Za-z]{2}", x.strip())][:5]
+        if trend_markets and os.getenv("YOUTUBE_API_KEY", "").strip():
+            _discover_platform_trends(trend_markets)
         job = factory.create_video()
         enabled = any(p.get("enabled") for p in factory.config.get("platforms", {}).values())
         if job.get("status") == "ready" and factory.config.get("auto_publish") and enabled:
